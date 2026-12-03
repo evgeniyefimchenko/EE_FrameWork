@@ -2,6 +2,7 @@
 
 use classes\plugins\SafeMySQL;
 use classes\system\Constants;
+use classes\system\ContentWriteTransaction;
 use classes\system\SysClass;
 use classes\system\AuthService;
 use classes\system\Logger;
@@ -219,50 +220,27 @@ class ModelUserEdit {
         }
 
         $setIds = $this->normalizeIntegerIds($setIds);
-        SafeMySQL::gi()->query('START TRANSACTION');
-        try {
-            SafeMySQL::gi()->query(
-                'DELETE FROM ?n WHERE role_id = ?i',
-                Constants::USER_ROLE_TO_PROPERTY_SET_TABLE,
-                $roleId
-            );
-            foreach ($setIds as $setId) {
-                $result = SafeMySQL::gi()->query(
-                    'INSERT INTO ?n SET ?u',
-                    Constants::USER_ROLE_TO_PROPERTY_SET_TABLE,
-                    [
-                        'role_id' => $roleId,
-                        'set_id' => $setId,
-                    ]
-                );
-                if (!$result) {
-                    SafeMySQL::gi()->query('ROLLBACK');
-                    return OperationResult::failure('Не удалось связать роль пользователя с набором свойств', 'user_role_property_set_insert_failed', [
-                        'role_id' => $roleId,
-                        'set_id' => $setId,
-                    ]);
-                }
+        return ContentWriteTransaction::run(function () use ($roleId, $setIds): OperationResult {
+            $db = SafeMySQL::gi();
+            if (!$db->getOne('SELECT role_id FROM ?n WHERE role_id = ?i FOR UPDATE', Constants::USERS_ROLES_TABLE, $roleId)) {
+                return OperationResult::validation('User role not found.', ['role_id' => $roleId]);
             }
-            SafeMySQL::gi()->query('COMMIT');
-        } catch (\Throwable $e) {
-            SafeMySQL::gi()->query('ROLLBACK');
-            Logger::error('user_properties', 'Ошибка сохранения наборов свойств роли пользователя', [
-                'role_id' => $roleId,
-                'set_ids' => $setIds,
-                'exception' => $e,
-            ], [
-                'initiator' => __FUNCTION__,
-                'include_trace' => true,
-            ]);
-            return OperationResult::failure('Ошибка сохранения наборов свойств роли пользователя', 'user_role_property_set_exception', [
-                'role_id' => $roleId,
-            ]);
-        }
-
-        return OperationResult::success([
-            'role_id' => $roleId,
-            'set_ids' => $setIds,
-        ], '', 'updated');
+            $current = $db->getCol('SELECT set_id FROM ?n WHERE role_id = ?i FOR UPDATE',
+                Constants::USER_ROLE_TO_PROPERTY_SET_TABLE, $roleId);
+            $removed = array_values(array_diff($current, $setIds));
+            if ($removed) {
+                $db->query('DELETE FROM ?n WHERE role_id = ?i AND set_id IN (?a)',
+                    Constants::USER_ROLE_TO_PROPERTY_SET_TABLE, $roleId, $removed);
+                $db->query("DELETE v FROM ?n v JOIN ?n u ON u.user_id = v.entity_id
+                    WHERE v.entity_type = 'user' AND u.user_role = ?i AND v.set_id IN (?a)",
+                    Constants::PROPERTY_VALUES_TABLE, Constants::USERS_TABLE, $roleId, $removed);
+            }
+            foreach (array_diff($setIds, $current) as $setId) {
+                $db->query('INSERT INTO ?n SET ?u', Constants::USER_ROLE_TO_PROPERTY_SET_TABLE,
+                    ['role_id' => $roleId, 'set_id' => $setId]);
+            }
+            return OperationResult::success(['role_id' => $roleId, 'set_ids' => $setIds], '', 'updated');
+        });
     }
 
     /**

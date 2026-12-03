@@ -94,6 +94,21 @@ try {
     expectRebuilt($read($valueIds['legacy'])['price'] === '0' && $read($valueIds['recent'])['label'] === 'latest edit', 'New default overwrote customized values.');
     $again = $lifecycle->rebuildProperty($property, $before, $before);
     expectRebuilt($again['property_values_updated'] === 0, 'Repeated default rebuild rewrote stable values.');
+
+    // Historical rows can outlive the last assignment of a set to a category type.
+    $formerSet = $insert(Constants::PROPERTY_SETS_TABLE, ['name' => $name . '-former'] + $named);
+    $insert(Constants::PROPERTY_SET_TO_PROPERTIES_TABLE, ['set_id' => $formerSet, 'property_id' => $property]);
+    foreach (['category' => $category, 'page' => $page] as $entityType => $entityId) {
+        $insert(Constants::PROPERTY_VALUES_TABLE, [
+            'set_id' => $formerSet, 'property_id' => $property, 'entity_type' => $entityType,
+            'entity_id' => $entityId, 'language_code' => ENV_DEF_LANG, 'property_values' => '[]',
+        ]);
+    }
+    $properties = SysClass::getModelObject('admin', 'm_properties');
+    $properties->deletePreviousProperties($formerSet);
+    expectRebuilt(!(int) $db->getOne('SELECT COUNT(*) FROM ?n WHERE set_id = ?i', Constants::PROPERTY_VALUES_TABLE, $formerSet),
+        'Clearing the last member abandoned historical values on former owners.');
+    expectRebuilt($read($valueIds['recent'])['label'] === 'latest edit', 'Clearing the former set changed the other set on the same owner.');
     expectRebuilt((bool) $db->getOne('SELECT @@session.in_transaction'), 'Rebuild committed the caller transaction.');
 } finally {
     $db->query('ROLLBACK');

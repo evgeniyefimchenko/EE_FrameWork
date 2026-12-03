@@ -372,11 +372,22 @@ class ModelCategoriesTypes {
      * @param int|array $set_ids Идентификаторы наборов свойств для связывания с указанным типом категории
      */
     public function updateCategoriesTypeSetsData(int $type_id, mixed $set_ids): OperationResult {
-        return ContentWriteTransaction::run(function () use ($type_id, $set_ids): OperationResult {
+        return $this->saveTypeSets($type_id, $set_ids, false);
+    }
+
+    public function addCategoriesTypeSetsData(int $type_id, array $set_ids): OperationResult {
+        return $this->saveTypeSets($type_id, $set_ids, true);
+    }
+
+    private function saveTypeSets(int $type_id, mixed $set_ids, bool $append): OperationResult {
+        return ContentWriteTransaction::run(function () use ($type_id, $set_ids, $append): OperationResult {
             if (!$this->lockType($type_id)) {
                 return OperationResult::validation('Тип категории не найден', ['type_id' => $type_id]);
             }
             $setIds = $this->normalizeIntegerIds($set_ids);
+            if ($append) {
+                $setIds = array_values(array_unique(array_merge($this->getDirectCategoriesTypeSetsData($type_id), $setIds)));
+            }
             $this->replaceDirectSetLinks($type_id, $setIds);
             $affected = $this->dispatchTypeChange($type_id);
             return OperationResult::success(['type_id' => $type_id, 'set_ids' => $setIds, 'affected_type_ids' => $affected], '', 'updated');

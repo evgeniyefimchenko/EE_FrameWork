@@ -430,25 +430,37 @@ final class ContentModelPackage {
 
     private static function portableDefaults(array $property, array $fields, string $path): void {
         $typeFields = PropertyFieldContract::decodeFieldList($fields);
-        $explicit = array_column($typeFields, null, 'uid');
-        $allExplicit = $typeFields !== [] && count(array_column($typeFields, 'uid')) === count($typeFields);
+        $orderedSlots = PropertyFieldContract::normalizeTypeFields($typeFields);
+        $typeSlots = array_column($orderedSlots, null, 'uid');
         $seen = [];
+        $claimedSlots = [];
         foreach (PropertyFieldContract::decodeFieldList($property['default_values']) as $index => $field) {
-            $definition = $typeFields[$index] ?? null;
+            $slot = $orderedSlots[$index]['uid'] ?? null;
+            if (array_key_exists('type_uid', $field) && (!isset($field['uid']) || !is_string($field['type_uid']))) {
+                throw new \DomainException("Invalid legacy type field: $path");
+            }
             if (isset($field['uid'])) {
                 $uid = $field['uid'];
                 if (!is_string($uid) || trim($uid) === '' || isset($seen[$uid])) {
                     throw new \DomainException("Invalid or duplicate property field UID: $path");
                 }
                 $seen[$uid] = true;
-                if ($allExplicit && !isset($explicit[$uid])) {
-                    throw new \DomainException("Default references an unknown type field: $path/$uid");
+                $requestedSlot = $field['type_uid'] ?? $uid;
+                if (isset($field['type_uid']) && (!preg_match('/^legacy_\d+$/D', $requestedSlot)
+                    || !isset($typeSlots[$requestedSlot]) || (isset($typeSlots[$uid]) && $requestedSlot !== $uid))) {
+                    throw new \DomainException("Invalid legacy type field: $path/$uid");
                 }
-                $definition = $explicit[$uid] ?? $definition;
+                if (isset($typeSlots[$requestedSlot])) {
+                    $slot = $requestedSlot;
+                } elseif (isset($typeFields[$index]['uid'])) {
+                    throw new \DomainException("Unknown type field: $path/$uid");
+                }
             }
-            if ($definition === null || (isset($field['type']) && $field['type'] !== $definition['type'])) {
+            $definition = $typeSlots[$slot] ?? null;
+            if ($definition === null || isset($claimedSlots[$slot]) || (isset($field['type']) && $field['type'] !== $definition['type'])) {
                 throw new \DomainException("Default field does not match the property type: $path");
             }
+            $claimedSlots[$slot] = true;
             if (isset($field['fields'])) {
                 $children = [];
                 foreach (PropertyFieldContract::decodeFieldList($field['fields']) as $child) {
@@ -485,7 +497,7 @@ final class ContentModelPackage {
                 $fields = PropertyFieldContract::decodeFieldList($model['property_types'][$property['type']]['fields']);
                 foreach (PropertyFieldContract::buildRuntimeFields($property['default_values'], [], $fields, $property) as $i => $field) {
                     $typeUid = $fields[$i]['uid'] ?? '';
-                    if ($field['uid'] === $b['field_uid'] && ($typeUid === '' || $typeUid === $field['uid'])) {
+                    if ($field['uid'] === $b['field_uid'] && ($typeUid === '' || $typeUid === ($field['type_uid'] ?? $field['uid']))) {
                         return;
                     }
                 }

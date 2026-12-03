@@ -336,15 +336,12 @@ class ModelProperties {
             if (!$isType) {
                 Hook::run('afterUpdatePropertyData', $id, $data + [$key => $id], 'updated');
             }
-            $schemaKeys = $isType ? ['fields'] : ['type_id', 'default_values', 'entity_type', 'is_multiple', 'is_required'];
-            foreach ($schemaKeys as $field) {
-                if ($before[$field] === $after[$field]) {
-                    continue;
-                }
-                $lifecycle = SysClass::getModelObject('admin', 'm_property_lifecycle');
-                if (!$lifecycle) {
-                    return OperationResult::failure('Property lifecycle model unavailable.', 'lifecycle_unavailable');
-                }
+            $lifecycle = SysClass::getModelObject('admin', 'm_property_lifecycle');
+            if (!$lifecycle) {
+                return OperationResult::failure('Property lifecycle model unavailable.', 'lifecycle_unavailable');
+            }
+            $schemaChanged = $isType ? $lifecycle->propertyTypeSchemaChanged($before, $after) : $lifecycle->propertySchemaChanged($before, $after);
+            if ($schemaChanged) {
                 $options = ['requested_by' => $requestedBy];
                 $sync = $isType
                     ? $lifecycle->dispatchPropertyTypeRebuild($id, $before, $after, $options)
@@ -654,8 +651,11 @@ class ModelProperties {
             }
             // РџСЂРѕРІРµСЂСЏРµРј, РёСЃРїРѕР»СЊР·СѓРµС‚СЃСЏ Р»Рё РґР°РЅРЅС‹Р№ РЅР°Р±РѕСЂ СЃРІРѕР№СЃС‚РІ РІ СЃРІСЏР·Рё СЃ С‚РёРїР°РјРё РєР°С‚РµРіРѕСЂРёР№
             $sql = 'SELECT 1 FROM ?n WHERE set_id = ?i';
-            if (SafeMySQL::gi()->getOne($sql, Constants::CATEGORY_TYPE_TO_PROPERTY_SET_TABLE, $setId)) {
-                return OperationResult::failure('Нельзя удалить набор свойств, так как он связан с категориями!', 'property_set_delete_blocked', ['set_id' => $setId]);
+            if (SafeMySQL::gi()->getOne($sql, Constants::USER_ROLE_TO_PROPERTY_SET_TABLE, $setId)) {
+                return OperationResult::failure('Набор свойств назначен роли пользователя.', 'property_set_delete_blocked', ['set_id' => $setId]);
+            }
+            if (SafeMySQL::gi()->getOne($sql, Constants::PROPERTY_VALUES_TABLE, $setId)) {
+                return OperationResult::failure('В наборе сохранены значения свойств.', 'property_set_delete_blocked', ['set_id' => $setId]);
             }
             // Р•СЃР»Рё РїСЂРѕРІРµСЂРєРё РїСЂРѕС€Р»Рё СѓСЃРїРµС€РЅРѕ, СѓРґР°Р»СЏРµРј РЅР°Р±РѕСЂ СЃРІРѕР№СЃС‚РІ
             $sql_delete = "DELETE FROM ?n WHERE set_id = ?i";
@@ -673,12 +673,14 @@ class ModelProperties {
     }
 
     /**
-     * РЈРґР°Р»РёС‚СЊ РІСЃРµ СЃРІРѕР№СЃС‚РІР° РґР»СЏ СѓРєР°Р·Р°РЅРЅРѕРіРѕ РЅР°Р±РѕСЂР° СЃРІРѕР№СЃС‚РІ
-     * @param int $setId ID РЅР°Р±РѕСЂР° СЃРІРѕР№СЃС‚РІ
+     * Очищает набор и синхронизирует значения его владельцев.
+     * Для замены состава с сохранением общих значений используй replacePropertySetMembers().
      */
     public function deletePreviousProperties(int $setId): void {
-        $delete_previous_properties = "DELETE FROM ?n WHERE set_id = ?i";
-        SafeMySQL::gi()->query($delete_previous_properties, Constants::PROPERTY_SET_TO_PROPERTIES_TABLE, $setId);
+        $result = $this->replacePropertySetMembers($setId, []);
+        if ($result->isFailure()) {
+            throw new RuntimeException($result->getMessage());
+        }
     }
 
     /**
@@ -715,7 +717,7 @@ class ModelProperties {
             $requested[(int) $id] = (int) $id;
         }
 
-        return \classes\system\ContentWriteTransaction::run(function () use ($setId, $requested, $mode, $options): OperationResult {
+        return ContentWriteTransaction::run(function () use ($setId, $requested, $mode, $options): OperationResult {
             $db = SafeMySQL::gi();
             if (!$db->getOne('SELECT set_id FROM ?n WHERE set_id = ?i FOR UPDATE', Constants::PROPERTY_SETS_TABLE, $setId)) {
                 return OperationResult::validation('Property set not found.');
@@ -877,6 +879,14 @@ class ModelProperties {
         }
         if (!in_array($propertyRow['entity_type'], [$propertyData['entity_type'], 'all'], true)) {
             return OperationResult::failure('Свойство недоступно для указанного типа сущности', 'property_value_entity_type_mismatch', $propertyData);
+        }
+        if ($propertyData['entity_type'] === 'user' && !SafeMySQL::gi()->getOne(
+            'SELECT 1 FROM ?n u JOIN ?n rs ON rs.role_id = u.user_role
+             JOIN ?n sp ON sp.set_id = rs.set_id WHERE u.user_id = ?i AND rs.set_id = ?i AND sp.property_id = ?i FOR UPDATE',
+            Constants::USERS_TABLE, Constants::USER_ROLE_TO_PROPERTY_SET_TABLE, Constants::PROPERTY_SET_TO_PROPERTIES_TABLE,
+            $propertyData['entity_id'], $propertyData['set_id'], $propertyId
+        )) {
+            return OperationResult::validation('Property set or field is no longer assigned to the user role.');
         }
         $existingValueRow = SafeMySQL::gi()->getRow(
             'SELECT value_id, property_values FROM ?n WHERE entity_id = ?i AND property_id = ?i AND entity_type = ?s AND set_id = ?i AND language_code = ?s LIMIT 1 FOR UPDATE',

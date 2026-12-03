@@ -746,16 +746,24 @@ class ModelPropertyLifecycle {
         );
     }
 
-    private function propertyTypeSchemaChanged(array $beforeTypeData = [], array $afterTypeData = []): bool {
-        return $this->normalizeTypeFields($beforeTypeData['fields'] ?? []) !== $this->normalizeTypeFields($afterTypeData['fields'] ?? []);
+    public function propertyTypeSchemaChanged(array $beforeTypeData, array $afterTypeData): bool {
+        return !PropertyFieldContract::sameStoredValue(
+            PropertyFieldContract::decodeFieldList($beforeTypeData['fields'] ?? []),
+            PropertyFieldContract::decodeFieldList($afterTypeData['fields'] ?? [])
+        );
     }
 
-    private function propertySchemaChanged(array $beforePropertyData = [], array $afterPropertyData = []): bool {
-        return (int) ($beforePropertyData['type_id'] ?? 0) !== (int) ($afterPropertyData['type_id'] ?? 0)
+    public function propertySchemaChanged(array $beforePropertyData, array $afterPropertyData): bool {
+        if ((int) ($beforePropertyData['type_id'] ?? 0) !== (int) ($afterPropertyData['type_id'] ?? 0)
             || (string) ($beforePropertyData['entity_type'] ?? '') !== (string) ($afterPropertyData['entity_type'] ?? '')
-            || json_encode($beforePropertyData['default_values'] ?? [], JSON_UNESCAPED_UNICODE) !== json_encode($afterPropertyData['default_values'] ?? [], JSON_UNESCAPED_UNICODE)
             || (int) ($beforePropertyData['is_multiple'] ?? 0) !== (int) ($afterPropertyData['is_multiple'] ?? 0)
-            || (int) ($beforePropertyData['is_required'] ?? 0) !== (int) ($afterPropertyData['is_required'] ?? 0);
+            || (int) ($beforePropertyData['is_required'] ?? 0) !== (int) ($afterPropertyData['is_required'] ?? 0)) {
+            return true;
+        }
+        $defaults = static fn(array $row): array => PropertyFieldContract::normalizeDefaultFieldsForStorage(
+            $row['default_values'] ?? [], $row['fields'] ?? [], $row, $row['default_values'] ?? []
+        );
+        return !PropertyFieldContract::sameStoredValue($defaults($beforePropertyData), $defaults($afterPropertyData));
     }
 
     private function bumpSchemaVersion(string $table, string $idField, int $id): int {
@@ -1021,14 +1029,15 @@ class ModelPropertyLifecycle {
         $removedUserValues = $this->pruneRemovedSetUserValues($setId);
         $result['deleted_values'] = $removedUserValues;
         $typeIds = $objectModelCategoriesTypes->getCategoryTypeIdsBySet($setId);
-        if (empty($typeIds)) {
+        $allCategoriesIds = $typeIds ? $objectModelCategoriesTypes->getAllCategoriesByType($typeIds, null) : [];
+        $allPages = $allCategoriesIds ? $objectModelCategories->getCategoryPages($allCategoriesIds, null) : [];
+        $this->includeStoredOwners('set_id', $setId, $allCategoriesIds, $allPages);
+        if (!$allCategoriesIds && !$allPages) {
             Hook::run('afterPropertySetLifecycleRebuild', $setId, $result);
             return $result;
         }
 
-        $allRequiredSetIds = $objectModelCategoriesTypes->getCategoriesTypeSetsData($typeIds);
-        $allCategoriesIds = $objectModelCategoriesTypes->getAllCategoriesByType($typeIds, null);
-        $allPages = !empty($allCategoriesIds) ? $objectModelCategories->getCategoryPages($allCategoriesIds, null) : [];
+        $allRequiredSetIds = $typeIds ? $objectModelCategoriesTypes->getCategoriesTypeSetsData($typeIds) : [];
         $objects = [
             'objectModelProperties' => $objectModelProperties,
             'objectModelCategoriesTypes' => $objectModelCategoriesTypes,
@@ -1123,10 +1132,27 @@ class ModelPropertyLifecycle {
             }
         }
 
-        // Include former owners so narrowing applicability also removes obsolete rows.
-        $storedOwners = $db->getAll(
-            "SELECT DISTINCT entity_id, entity_type FROM ?n WHERE property_id = ?i AND entity_type IN ('page','category')",
-            Constants::PROPERTY_VALUES_TABLE, $propertyId
+        $this->includeStoredOwners('property_id', $propertyId, $categories, $pages);
+        $result = updatePropertiesForAnEntity($categories, $pages, $setIds, $models, onlyPropertyId: $propertyId);
+        if ($entityType !== 'all') {
+            // Former owners can also have historical rows under a previous content language.
+            $db->query('DELETE FROM ?n WHERE property_id = ?i AND entity_type <> ?s',
+                Constants::PROPERTY_VALUES_TABLE, $propertyId, $entityType);
+            $result['deleted_values'] += $db->affectedRows();
+        }
+        if ($entityType === 'all' || $entityType === 'user') {
+            if ($db->getOne("SELECT 1 FROM ?n WHERE property_id = ?i AND entity_type = 'user' LIMIT 1", Constants::PROPERTY_VALUES_TABLE, $propertyId)) {
+                $result['deleted_values'] += $this->pruneUnassignedUserPropertyValues($propertyId);
+            }
+        }
+        return $result;
+    }
+
+    private function includeStoredOwners(string $idColumn, int $id, array &$categories, array &$pages): void {
+        // A removed assignment may have been the last link to a page or category.
+        $storedOwners = SafeMySQL::gi()->getAll(
+            "SELECT DISTINCT entity_id, entity_type FROM ?n WHERE ?n = ?i AND entity_type IN ('page','category')",
+            Constants::PROPERTY_VALUES_TABLE, $idColumn, $id
         );
         foreach ($storedOwners as $owner) {
             if ($owner['entity_type'] === 'page') {
@@ -1135,16 +1161,6 @@ class ModelPropertyLifecycle {
                 $categories[] = (int) $owner['entity_id'];
             }
         }
-        $result = updatePropertiesForAnEntity($categories, $pages, $setIds, $models, onlyPropertyId: $propertyId);
-        if ($entityType === 'all' || $entityType === 'user') {
-            if ($db->getOne("SELECT 1 FROM ?n WHERE property_id = ?i AND entity_type = 'user' LIMIT 1", Constants::PROPERTY_VALUES_TABLE, $propertyId)) {
-                $result['deleted_values'] += $this->pruneUnassignedUserPropertyValues($propertyId);
-            }
-        } else {
-            $db->query("DELETE FROM ?n WHERE property_id = ?i AND entity_type = 'user'", Constants::PROPERTY_VALUES_TABLE, $propertyId);
-            $result['deleted_values'] += $db->affectedRows();
-        }
-        return $result;
     }
 
     private function pruneRemovedSetUserValues(int $setId): int {
@@ -1220,10 +1236,6 @@ class ModelPropertyLifecycle {
         }
 
         return $config;
-    }
-
-    private function normalizeTypeFields(mixed $fields): array {
-        return PropertyFieldContract::normalizeTypeFields($fields);
     }
 
     private function decodeFieldPayload(mixed $payload): array {

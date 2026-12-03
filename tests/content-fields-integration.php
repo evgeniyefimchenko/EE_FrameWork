@@ -109,9 +109,12 @@ try {
     expectContent($repeat['inserted_values'] === 0 && $repeat['deleted_values'] === 0, 'Repeat reconciliation changed existing rows.');
 
     $before = $properties->getPropertyData($property, $lang);
+    $legacy = $insert(Constants::PROPERTY_VALUES_TABLE, $address + ['entity_type' => 'category', 'entity_id' => $translated,
+        'language_code' => $lang, 'property_values' => '[]']);
     $db->query("UPDATE ?n SET entity_type = 'page' WHERE property_id = ?i", Constants::PROPERTIES_TABLE, $property);
     $result = $worker->rebuildProperty($property, $before, array_replace($before, ['entity_type' => 'page']));
-    expectContent($result['property_values_deleted'] === 2 && $fieldsFor($translated, 'category', $otherLanguage) === [],
+    expectContent($result['property_values_deleted'] === 3 && $fieldsFor($translated, 'category', $otherLanguage) === []
+        && !$db->getOne('SELECT 1 FROM ?n WHERE value_id = ?i', Constants::PROPERTY_VALUES_TABLE, $legacy),
         'Narrowing applicability missed a category in another language.');
     expectContent($fieldsFor($translatedPage, 'page', $otherLanguage)['sku'] === 'default' && $fieldsFor($page, 'page', $lang)['price'] === '0',
         'Narrowing applicability lost a valid page value.');
@@ -131,6 +134,8 @@ try {
     expectContent($removed->isSuccess() && $removed->getData()['lifecycle']['deleted_values'] === 1,
         'Removing a field through the model missed the role-only set.');
     $pruned = $worker->syncPropertySetChange($roleOnlySet, [], [$property]);
+    expectContent($properties->propertySetDelete($roleOnlySet)->getCode() === 'property_set_delete_blocked',
+        'Empty set still assigned to a role was deleted.');
     expectContent($pruned['deleted_values'] === 0 && !$db->getOne('SELECT 1 FROM ?n WHERE value_id = ?i', Constants::PROPERTY_VALUES_TABLE, $unlinked),
         'Removing a field from a role-only set left a stored profile value.');
     expectContent((bool) $db->getOne('SELECT @@session.in_transaction'), 'Content API committed the outer test transaction.');

@@ -1035,6 +1035,7 @@ function afterUpdatePropertySearchHandler(int $propertyId, array $propertyData, 
     $categoryIds = getAffectedCategoryIdsByPropertyIds([$propertyId]);
     if ($categoryIds !== []) {
         scheduleSearchBranchReindexResolved($categoryIds);
+        scheduleCategoryFiltersRefreshResolved($categoryIds);
     }
 }
 
@@ -1346,8 +1347,7 @@ function afterPropertyTypeLifecycleRebuildFiltersHandler(int $typeId, array $bef
 
 /**
  * Синхронизирует значения свойств для категорий и страниц.
- * Пересчитывает состав значений по актуальным наборам и удаляет устаревшие
- * или недостающие записи пакетными чанками.
+ * Читает действующие назначения отдельно для каждого владельца, в том числе при повторе задания.
  */
 function updatePropertiesForAnEntity(
     array $allCategoriesIds,
@@ -1435,10 +1435,14 @@ function updatePropertiesForAnEntity(
 
             foreach ($byLanguage as $language => $entities) {
                 $stored = [];
-                foreach ($properties->getPropertiesValuesForEntity(array_keys($entities), $entityType, $language) as $row) {
-                    if ($onlyPropertyId !== null && (int) $row['property_id'] !== $onlyPropertyId) {
-                        continue;
-                    }
+                $scope = $changedSetId === null ? '' : $db->parse(' AND set_id = ?i', $changedSetId);
+                if ($onlyPropertyId !== null) {
+                    $scope .= $db->parse(' AND property_id = ?i', $onlyPropertyId);
+                }
+                $addresses = $db->getAll('SELECT entity_id, set_id, property_id, value_id FROM ?n
+                    WHERE entity_type = ?s AND entity_id IN (?a) AND language_code = ?s' . $scope,
+                    Constants::PROPERTY_VALUES_TABLE, $entityType, array_keys($entities), $language);
+                foreach ($addresses as $row) {
                     $stored[$row['entity_id']][$row['set_id']][$row['property_id']] = (int) $row['value_id'];
                 }
                 $toDelete = [];
@@ -1465,9 +1469,6 @@ function updatePropertiesForAnEntity(
                     $expected = $expectedByType[$entityType][$language][$typeId];
                     $existing = $stored[$entityId] ?? [];
                     foreach ($existing as $setId => $values) {
-                        if ($changedSetId !== null && $setId !== $changedSetId) {
-                            continue;
-                        }
                         $obsolete = array_diff_key($values, $expected[$setId] ?? []);
                         if ($obsolete !== []) {
                             array_push($toDelete, ...array_values($obsolete));

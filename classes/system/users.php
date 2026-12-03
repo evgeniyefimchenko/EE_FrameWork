@@ -166,7 +166,27 @@ class Users {
         }
         unset($fields['pwd']);
         $sql_user = "UPDATE ?n SET ?u, updated_at = now() WHERE user_id = ?i";
-        SafeMySQL::gi()->query($sql_user, Constants::USERS_TABLE, $fields, $userId);
+        $db = SafeMySQL::gi();
+        if (isset($fields['user_role'])) {
+            $saved = ContentWriteTransaction::run(function () use ($db, $sql_user, $fields, $userId): OperationResult {
+                $oldRole = $db->getOne('SELECT user_role FROM ?n WHERE user_id = ?i FOR UPDATE', Constants::USERS_TABLE, $userId);
+                if ($oldRole === null || $oldRole === false) {
+                    return OperationResult::validation('User not found.');
+                }
+                $db->query($sql_user, Constants::USERS_TABLE, $fields, $userId);
+                if ((int) $oldRole !== (int) $fields['user_role']) {
+                    $db->query("DELETE v FROM ?n v LEFT JOIN ?n rs ON rs.set_id = v.set_id AND rs.role_id = ?i
+                        WHERE v.entity_type = 'user' AND v.entity_id = ?i AND rs.set_id IS NULL",
+                        Constants::PROPERTY_VALUES_TABLE, Constants::USER_ROLE_TO_PROPERTY_SET_TABLE, $fields['user_role'], $userId);
+                }
+                return OperationResult::success($userId);
+            });
+            if ($saved->isFailure()) {
+                return 0;
+            }
+        } else {
+            $db->query($sql_user, Constants::USERS_TABLE, $fields, $userId);
+        }
         if (isset($fields['email']) && $fields['email'] !== $oldEmail) {
             (new AuthService())->handleEmailChange($userId, (string) $oldEmail, (string) $fields['email']);
         }

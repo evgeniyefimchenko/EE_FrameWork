@@ -132,6 +132,14 @@ expectFields(array_column($multiRuntime, 'value', 'uid') === $rowValues, 'Compos
 expectFields(PropertyFieldContract::validateApiFields($submitted, $multiRuntime, false, [])->isSuccess(), 'API rejected the canonical composite value.');
 $newRuntime = PropertyFieldContract::buildRuntimeFields($multiDefaults, [], [], $repeatable);
 expectFields($newRuntime[0]['value'] === [['a', 'b']] && $newRuntime[2]['field_multiple'] === 0, 'Property repeatability changed the default selection or the field cardinality.');
+$groupDefinition = [['uid' => 'offers', 'type' => 'repeatable-group', 'fields' => [['uid' => 'cost', 'type' => 'number']]]];
+$singleGroup = PropertyFieldContract::normalizeDefaultFieldsForStorage($groupDefinition);
+$repeatGroup = PropertyFieldContract::normalizeDefaultFieldsForStorage($groupDefinition, [], $repeatable);
+$offerRows = [['values' => ['cost' => '0']], ['values' => ['cost' => '29']]];
+$singleStored = [['uid' => 'offers', 'type' => 'repeatable-group', 'value' => $offerRows]];
+$asRepeat = PropertyFieldContract::rebuildStoredValues($singleStored, $singleGroup, $repeatGroup);
+expectFields($asRepeat[0]['value'] === [$offerRows], 'Group rows were split between parent items after enabling repeatability.');
+expectFields(PropertyFieldContract::rebuildStoredValues($asRepeat, $repeatGroup, $singleGroup) === $singleStored, 'Disabling repeatability lost the rows of the first parent.');
 
 // Use a root without application models to exercise the real model factory.
 define('ENV_SITE_PATH', __DIR__ . '/');

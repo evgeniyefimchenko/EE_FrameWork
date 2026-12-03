@@ -19,6 +19,15 @@ final class ProductLifecycleStructureService {
      * Если передан job_id, источник карточки проставляется только для страниц этого импорта.
      */
     public static function ensureObjectLifecycleSet(string $languageCode = ENV_DEF_LANG, ?int $jobId = null): array {
+        // @ee-align 257 | @ee-flow 11>3>8 | @ee-intent assign import fields to the effective object types
+        $result = ContentWriteTransaction::run(fn() => OperationResult::success(self::syncObjectLifecycleSet($languageCode, $jobId)));
+        if ($result->isFailure()) {
+            throw new \RuntimeException($result->getMessage());
+        }
+        return $result->getData();
+    }
+
+    private static function syncObjectLifecycleSet(string $languageCode, ?int $jobId): array {
         $languageCode = strtoupper(trim($languageCode));
         if ($languageCode === '') {
             $languageCode = strtoupper((string) ENV_DEF_LANG);
@@ -46,15 +55,23 @@ final class ProductLifecycleStructureService {
             $propertyIdsByCode[$definition['code']] = $propertyId;
         }
 
+        $types = SysClass::getModelObject('admin', 'm_categories_types');
+        if (!$types) {
+            throw new \RuntimeException('Category type model unavailable.');
+        }
+        $linkedTypeIds = self::resolveTargetCategoryTypeIds($languageCode);
+        $effectiveTypeIds = $linkedTypeIds;
+        foreach ($linkedTypeIds as $typeId) {
+            $effectiveTypeIds = array_merge($effectiveTypeIds, $types->getAllTypeChildrensIds($typeId));
+        }
+        // Capture existing editorial statuses before generic reconciliation initializes missing rows.
+        $targetPages = self::getTargetPages(array_unique($effectiveTypeIds), $setId, $propertyIdsByCode['card_status'], $languageCode, $jobId);
         $linkResult = $modelProperties->replacePropertySetMembers($setId, $propertyIds);
         if ($linkResult->isFailure()) {
             throw new \RuntimeException($linkResult->getMessage('Не удалось связать lifecycle-набор со свойствами.'));
         }
-
-        $linkedTypeIds = self::resolveTargetCategoryTypeIds($languageCode);
-        self::syncSetTypeLinks($setId, $linkedTypeIds);
-
-        $seedSummary = self::seedExistingPages($modelProperties, $setId, $propertyIdsByCode, $languageCode, $jobId);
+        self::syncSetTypeLinks($types, $setId, $linkedTypeIds);
+        $seedSummary = self::seedExistingPages($modelProperties, $setId, $propertyIdsByCode, $languageCode, $jobId, $targetPages);
 
         $summary = [
             'language_code' => $languageCode,
@@ -74,15 +91,19 @@ final class ProductLifecycleStructureService {
     }
 
     private static function ensurePropertyType(object $modelProperties, string $name, array $fields, string $description, string $languageCode): int {
-        $typeId = (int) SafeMySQL::gi()->getOne(
-            'SELECT type_id FROM ?n WHERE name = ?s AND language_code = ?s LIMIT 1',
-            Constants::PROPERTY_TYPES_TABLE,
-            $name,
-            $languageCode
+        $existing = SafeMySQL::gi()->getRow(
+            'SELECT type_id, fields FROM ?n WHERE name = ?s AND language_code = ?s LIMIT 1',
+            Constants::PROPERTY_TYPES_TABLE, $name, $languageCode
         );
+        if ($existing) {
+            $actual = array_column(PropertyFieldContract::normalizeTypeFields($existing['fields']), 'type');
+            if ($actual !== array_values($fields)) {
+                throw new \RuntimeException('Incompatible existing property type: ' . $name);
+            }
+            return (int) $existing['type_id'];
+        }
 
         $result = $modelProperties->updatePropertyTypeData([
-            'type_id' => $typeId > 0 ? $typeId : 0,
             'name' => $name,
             'status' => 'active',
             'fields' => json_encode(array_values($fields), JSON_UNESCAPED_UNICODE),
@@ -186,24 +207,23 @@ final class ProductLifecycleStructureService {
         return array_values(array_unique(array_filter($typeIds, static fn(int $typeId): bool => $typeId > 0)));
     }
 
-    private static function syncSetTypeLinks(int $setId, array $typeIds): void {
-        SafeMySQL::gi()->query(
-            'DELETE FROM ?n WHERE set_id = ?i',
-            Constants::CATEGORY_TYPE_TO_PROPERTY_SET_TABLE,
-            $setId
-        );
-
-        foreach ($typeIds as $typeId) {
-            SafeMySQL::gi()->query(
-                'INSERT INTO ?n SET ?u',
-                Constants::CATEGORY_TYPE_TO_PROPERTY_SET_TABLE,
-                ['type_id' => (int) $typeId, 'set_id' => $setId]
-            );
+    private static function syncSetTypeLinks(object $types, int $setId, array $typeIds): void {
+        $current = array_map('intval', SafeMySQL::gi()->getCol('SELECT type_id FROM ?n WHERE set_id = ?i',
+            Constants::CATEGORY_TYPE_TO_PROPERTY_SET_TABLE, $setId));
+        // Add first: a move from a direct link to an inherited one must retain the stored values.
+        foreach (array_diff($typeIds, $current) as $typeId) {
+            $result = $types->addCategoriesTypeSetsData($typeId, [$setId]);
+            if ($result->isFailure()) {
+                throw new \RuntimeException($result->getMessage());
+            }
+        }
+        $obsolete = array_diff($current, $typeIds);
+        if ($obsolete && !$types->deleteCategoriesTypeSetsData($obsolete, [$setId])) {
+            throw new \RuntimeException('Failed to remove obsolete object lifecycle assignments.');
         }
     }
 
-    private static function seedExistingPages(object $modelProperties, int $setId, array $propertyIdsByCode, string $languageCode, ?int $jobId): array {
-        $pageRows = self::getTargetPages($languageCode, $jobId);
+    private static function seedExistingPages(object $modelProperties, int $setId, array $propertyIdsByCode, string $languageCode, ?int $jobId, array $pageRows): array {
         $syncImportedSource = $jobId !== null && (int) $jobId > 0;
         $seedSummary = [
             'pages_total' => count($pageRows),
@@ -213,6 +233,13 @@ final class ProductLifecycleStructureService {
             'job_id' => $jobId,
         ];
 
+        $propertyDefinitions = $modelProperties->getPropertySetData($setId, $languageCode)['properties'];
+        $selectUids = [];
+        foreach (['card_status', 'source'] as $code) {
+            $definition = $propertyDefinitions[$propertyIdsByCode[$code]];
+            $fields = PropertyFieldContract::buildRuntimeFields($definition['default_values'], [], $definition['type_fields'], $definition);
+            $selectUids[$code] = $fields[0]['uid'];
+        }
         foreach ($pageRows as $pageRow) {
             $pageId = (int) ($pageRow['page_id'] ?? 0);
             if ($pageId <= 0) {
@@ -235,44 +262,26 @@ final class ProductLifecycleStructureService {
                     $languageCode
                 );
 
-                if ($existingValueId > 0 && $code !== 'source') {
+                $initializeStatus = $code === 'card_status' && empty($pageRow['had_card_status']);
+                if ($existingValueId > 0 && $code !== 'source' && !$initializeStatus) {
                     continue;
                 }
 
-                $valuePayload = self::buildPropertyValuePayload($code, $pageRow, $syncImportedSource);
-                if ($valuePayload === null) {
-                    if ($code === 'source' && $existingValueId > 0) {
-                        continue;
-                    }
-                    $propertyRow = SafeMySQL::gi()->getRow(
-                        'SELECT default_values FROM ?n WHERE property_id = ?i LIMIT 1',
-                        Constants::PROPERTIES_TABLE,
-                        $propertyId
-                    ) ?: [];
-                    $decodedDefaults = json_decode((string) ($propertyRow['default_values'] ?? ''), true);
-                    $valuePayload = is_array($decodedDefaults) ? $decodedDefaults : [];
+                $valuePayload = self::buildPropertyValuePayload($code, $pageRow, $syncImportedSource, $selectUids[$code] ?? '');
+                if ($valuePayload === null && $existingValueId > 0) {
+                    continue;
                 }
 
                 $result = $modelProperties->updatePropertiesValueEntities([
-                    'value_id' => $existingValueId > 0 ? $existingValueId : 0,
                     'entity_id' => $pageId,
                     'property_id' => $propertyId,
                     'entity_type' => 'page',
                     'set_id' => $setId,
-                    'property_values' => $valuePayload,
-                ], $languageCode);
+                    'fields' => $valuePayload ?? [],
+                ], $languageCode, $valuePayload === null);
 
                 if ($result->isFailure()) {
-                    Logger::warning('product_lifecycle_structure', $result->getMessage('Не удалось записать lifecycle-значение'), [
-                        'page_id' => $pageId,
-                        'property_code' => $code,
-                        'set_id' => $setId,
-                    ], [
-                        'initiator' => __METHOD__,
-                        'details' => 'Lifecycle seed warning',
-                        'include_trace' => false,
-                    ]);
-                    continue;
+                    throw new \RuntimeException($result->getMessage('Не удалось записать lifecycle-значение.'));
                 }
 
                 if ($existingValueId > 0) {
@@ -290,46 +299,35 @@ final class ProductLifecycleStructureService {
         return $seedSummary;
     }
 
-    private static function getTargetPages(string $languageCode, ?int $jobId): array {
-        $jobId = $jobId !== null ? max(0, (int) $jobId) : 0;
-        if ($jobId > 0) {
-            return SafeMySQL::gi()->getAll(
-                'SELECT p.page_id, p.status, p.category_id, p.language_code
-                 FROM ?n AS p
-                 INNER JOIN ?n AS im
-                    ON im.local_id = p.page_id
-                   AND im.map_type = ?s
-                   AND im.job_id = ?i
-                 WHERE p.language_code = ?s
-                GROUP BY p.page_id, p.status, p.category_id, p.language_code
-                 ORDER BY p.page_id ASC',
-                Constants::PAGES_TABLE,
-                Constants::IMPORT_MAP_TABLE,
-                'page',
-                $jobId,
-                $languageCode
-            );
+    private static function getTargetPages(array $typeIds, int $setId, int $statusId, string $languageCode, ?int $jobId): array {
+        if (!$typeIds) {
+            return [];
         }
-
-        return SafeMySQL::gi()->getAll(
-            'SELECT page_id, status, category_id, language_code
-             FROM ?n
-             WHERE language_code = ?s
-             ORDER BY page_id ASC',
-            Constants::PAGES_TABLE,
-            $languageCode
-        );
+        $db = SafeMySQL::gi();
+        $sql = "SELECT p.page_id, p.status, pv.value_id AS had_card_status
+                FROM ?n AS p JOIN ?n AS c ON c.category_id = p.category_id
+                LEFT JOIN ?n AS pv ON pv.entity_type = 'page' AND pv.entity_id = p.page_id
+                    AND pv.set_id = ?i AND pv.property_id = ?i AND pv.language_code = p.language_code
+                WHERE p.language_code = ?s AND c.type_id IN (?a)";
+        $args = [Constants::PAGES_TABLE, Constants::CATEGORIES_TABLE, Constants::PROPERTY_VALUES_TABLE,
+            $setId, $statusId, $languageCode, $typeIds];
+        if ($jobId > 0) {
+            $sql .= " AND EXISTS (SELECT 1 FROM ?n im WHERE im.local_id = p.page_id AND im.map_type = 'page' AND im.job_id = ?i)";
+            $args[] = Constants::IMPORT_MAP_TABLE;
+            $args[] = $jobId;
+        }
+        return $db->getAll($sql . ' ORDER BY p.page_id FOR UPDATE', ...$args);
     }
 
-    private static function buildPropertyValuePayload(string $propertyCode, array $pageRow, bool $syncImportedSource): ?array {
+    private static function buildPropertyValuePayload(string $propertyCode, array $pageRow, bool $syncImportedSource, string $uid): ?array {
         return match ($propertyCode) {
             'card_status' => [[
-                'uid' => 'legacy_0',
+                'uid' => $uid,
                 'type' => 'select',
                 'value' => [self::mapPageStatusToCardStatus((string) ($pageRow['status'] ?? 'active'))],
             ]],
             'source' => $syncImportedSource ? [[
-                'uid' => 'legacy_0',
+                'uid' => $uid,
                 'type' => 'select',
                 'value' => ['wp-import'],
             ]] : null,

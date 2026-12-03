@@ -151,6 +151,9 @@ try {
     $file = tempnam($dir, 'model-');
     check(is_string($file) && dirname($file) === realpath($dir), 'Cannot create test file.');
     $seed = fixture('modeltest', true);
+    // Saving a historical positional type preserves the public UID of a bound property.
+    $seed['property_types']['modeltest.contact']['fields'][0]['uid'] = 'legacy_0';
+    $seed['properties']['modeltest.details']['default_values'][0]['type_uid'] = 'legacy_0';
     packageCommand($source, 'apply', $seed, $file);
     $a = inspectInstallation($source, 'binding');
     check(is_array($a), 'Source binding missing after apply.');
@@ -180,6 +183,12 @@ try {
     $drop = $seed;
     array_shift($drop['property_types']['modeltest.contact']['fields']);
     packageCommand($target, 'plan', $drop, $file, false);
+    $duplicateSlot = $seed;
+    $duplicateSlot['properties']['modeltest.details']['default_values'][] = ['uid' => 'office_phone', 'type_uid' => 'legacy_0', 'type' => 'phone'];
+    packageCommand($target, 'plan', $duplicateSlot, $file, false);
+    $badSlot = $seed;
+    $badSlot['properties']['modeltest.details']['default_values'][0]['type_uid'] = 'hours';
+    packageCommand($target, 'plan', $badSlot, $file, false);
     $collision = $seed;
     $collision['property_sets']['foreign.key'] = $seed['property_sets']['modeltest.set'];
     packageCommand($target, 'apply', $collision, $file, false);

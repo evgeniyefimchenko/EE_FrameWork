@@ -4,6 +4,7 @@ use classes\plugins\SafeMySQL;
 use classes\system\Constants;
 use classes\system\Hook;
 use classes\system\OperationResult;
+use classes\system\ProductLifecycleStructureService;
 use classes\system\SysClass;
 
 // @ee-align 257 | @ee-flow 11>3>8 | @ee-intent keep inherited and direct assignments consistent
@@ -116,6 +117,47 @@ try {
     expectType($rows('category', $category)[$shared] === $sharedValue, 'Moving a page changed its former category value.');
     savedType($categories->updateCategoryData($entityData + ['category_id' => $other, 'type_id' => $right], $lang));
     expectType(array_keys($rows('category', $other)) === [$new] && array_keys($rows('page', $subpage)) === [$new], 'Category type change skipped non-default language owners.');
+
+    $unknownSet = 2147483647;
+    expectType(!$db->getOne('SELECT set_id FROM ?n WHERE set_id = ?i', Constants::PROPERTY_SETS_TABLE, $unknownSet), 'Fixture set unexpectedly exists.');
+    expectType($types->updateCategoriesTypeSetsData($right, [$unknownSet])->isFailure(), 'Foreign key failure reported as success.');
+    expectType($types->getDirectCategoriesTypeSetsData($right) === [$new], 'SQL failure committed removal of the previous set.');
+
+    // A WordPress import can map pages of several types. Only object cards receive lifecycle metadata.
+    $wpLang = 'ZX';
+    $insert(Constants::PROPERTY_TYPES_TABLE, ['name' => 'Одно поле выбора', 'language_code' => $wpLang, 'fields' => '[{"uid":"editorial_choice","type":"select"}]']);
+    $wpType = savedType($types->updateCategoriesTypeData(['name' => 'Resorts'], $wpLang));
+    $wpChild = savedType($types->updateCategoriesTypeData(['name' => 'Places', 'parent_type_id' => $wpType], $wpLang));
+    $unrelated = savedType($types->updateCategoriesTypeData(['name' => 'Articles'], $wpLang));
+    $wpEntity = ['title' => $prefix, 'language_code' => $wpLang, 'status' => 'hidden', 'search_enabled' => 0];
+    $resort = $insert(Constants::CATEGORIES_TABLE, $wpEntity + ['type_id' => $wpChild]);
+    $news = $insert(Constants::CATEGORIES_TABLE, $wpEntity + ['type_id' => $unrelated]);
+    $card = $insert(Constants::PAGES_TABLE, $wpEntity + ['category_id' => $resort]);
+    $local = $insert(Constants::PAGES_TABLE, $wpEntity + ['category_id' => $resort]);
+    $article = $insert(Constants::PAGES_TABLE, $wpEntity + ['category_id' => $news]);
+    $job = 9876543;
+    foreach ([$article, $card] as $id) {
+        $insert(Constants::IMPORT_MAP_TABLE, ['job_id' => $job, 'source_key' => $prefix, 'map_type' => 'page', 'source_id' => (string) $id, 'local_id' => $id]);
+    }
+    $installed = ProductLifecycleStructureService::ensureObjectLifecycleSet($wpLang);
+    $wpSet = $installed['set_id'];
+    $status = $installed['property_ids']['card_status'];
+    $source = $installed['property_ids']['source'];
+    $field = static function (int $id, int $propertyId) use ($db, $wpSet, $wpLang): array {
+        $raw = $db->getOne("SELECT property_values FROM ?n WHERE entity_type = 'page' AND entity_id = ?i AND set_id = ?i AND property_id = ?i AND language_code = ?s",
+            Constants::PROPERTY_VALUES_TABLE, $id, $wpSet, $propertyId, $wpLang);
+        return $raw ? json_decode($raw, true, flags: JSON_THROW_ON_ERROR)[0] : [];
+    };
+    expectType($installed['seed']['pages_total'] === 2 && $field($article, $status) === [], 'Global seed selected an unrelated page.');
+    expectType($field($card, $status)['uid'] === 'editorial_choice' && $field($card, $status)['value'] === ['hidden'], 'Generic assignment defaults masked the initial card status.');
+    $editor = $field($card, $status);
+    $editor['value'] = ['pending_review'];
+    savedType($properties->updatePropertiesValueEntities(['entity_type' => 'page', 'entity_id' => $card, 'set_id' => $wpSet, 'property_id' => $status, 'fields' => [$editor]], $wpLang));
+    $localSource = $field($local, $source);
+    $scoped = ProductLifecycleStructureService::ensureObjectLifecycleSet($wpLang, $job);
+    expectType($scoped['seed']['pages_total'] === 1 && $field($article, $source) === [], 'Job mapping overrode the object type restriction.');
+    expectType($field($card, $status)['value'] === ['pending_review'] && $field($card, $source)['value'] === ['wp-import'], 'Import lost editorial status or did not record source.');
+    expectType($field($local, $source) === $localSource, 'Import rewrote a local card source.');
 
     Hook::add('postUpdateCategoriesTypeSetsData', static function (int $id) use ($right): void {
         if ($id === $right) {
