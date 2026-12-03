@@ -5,6 +5,8 @@ if (php_sapi_name() !== 'cli') {
 }
 
 $projectRoot = dirname(__DIR__, 2);
+// @ee-align 257 | @ee-flow 11>3>8
+require_once $projectRoot . '/inc/startup.php';
 $rawConfig = require $projectRoot . '/inc/configuration.php';
 $tickTimeBudgetSec = max(15, min(300, (int) (($rawConfig['ENV_CRON_TICK_TIME_BUDGET_SEC'] ?? 45))));
 

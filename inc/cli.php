@@ -9,6 +9,9 @@ if (!defined('PROJECT_ROOT_DIR')) {
     define('PROJECT_ROOT_DIR', dirname(__DIR__));
 }
 
+// @ee-align 257 | @ee-flow 11>3>8
+require_once __DIR__ . '/startup.php';
+
 if (!defined('EE_CLI_RUN')) {
     define('EE_CLI_RUN', true);
 }
@@ -25,6 +28,30 @@ if (!function_exists('ee_cli_registry')) {
             'list' => [
                 'file' => null,
                 'description' => 'Alias for help.',
+            ],
+            'content:model-export' => [
+                'file' => $base . 'content/model_package.php',
+                'description' => 'Export a portable content model as JSON: content:model-export [--lang=RU]',
+            ],
+            'content:model-plan' => [
+                'file' => $base . 'content/model_package.php',
+                'description' => 'Preview a content model package: content:model-plan <package.json>',
+            ],
+            'content:model-apply' => [
+                'file' => $base . 'content/model_package.php',
+                'description' => 'Apply a content model package atomically: content:model-apply <package.json>',
+            ],
+            'content:inventory' => [
+                'file' => $base . 'content/inventory.php',
+                'description' => 'List property definitions, sets and direct assignments as JSON: content:inventory [--lang=RU]',
+            ],
+            'content:bind' => [
+                'file' => $base . 'content/binding.php',
+                'description' => 'Bind a field of a hidden category with search disabled: content:bind <key> --category=ID --set=ID --property=ID --field=UID [--lang=RU] [--replace]',
+            ],
+            'content:read' => [
+                'file' => $base . 'content/binding.php',
+                'description' => 'Read a bound field as JSON: content:read <key> [--lang=RU]',
             ],
             'cron:import' => [
                 'file' => $base . 'cron/import.php',
@@ -49,6 +76,20 @@ if (!function_exists('ee_cli_registry')) {
             'ops:health-check' => [
                 'file' => $base . 'ops/health_check.php',
                 'description' => 'Print system health report as JSON.',
+                'bootstrap' => false,
+            ],
+            'ops:upgrade' => [
+                'file' => $base . 'ops/upgrade.php',
+                'description' => 'Preview schema upgrades. Use --apply to execute pending steps.',
+            ],
+            'ops:verify-snapshot' => [
+                'file' => $base . 'ops/verify_snapshot.php',
+                'description' => 'Verify a local backup before restoring: ops:verify-snapshot <directory>',
+                'bootstrap' => false,
+            ],
+            'ops:relocate-uploads' => [
+                'file' => $base . 'ops/relocate_uploads.php',
+                'description' => 'Rebase restored file paths: ops:relocate-uploads <previous-project-root> [--apply]',
             ],
             'install:run' => [
                 'file' => $base . 'install/run.php',
@@ -126,9 +167,12 @@ if (!function_exists('ee_cli_bootstrap_runtime')) {
         chdir(PROJECT_ROOT_DIR);
 
         ob_start();
-        require_once PROJECT_ROOT_DIR . '/inc/bootstrap.php';
-        ee_bootstrap_runtime();
-        $output = trim((string) ob_get_clean());
+        try {
+            require_once PROJECT_ROOT_DIR . '/inc/bootstrap.php';
+            ee_bootstrap_runtime();
+        } finally {
+            $output = trim((string) ob_get_clean());
+        }
 
         if ($verbose && $output !== '') {
             echo $output . PHP_EOL;

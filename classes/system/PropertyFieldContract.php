@@ -2,6 +2,7 @@
 
 namespace classes\system;
 
+// @ee-align 257 | @ee-flow 11>3>8
 final class PropertyFieldContract {
 
     private const CHOICE_TYPES = ['select', 'checkbox', 'radio'];
@@ -110,7 +111,8 @@ final class PropertyFieldContract {
         array $propertyMeta = [],
         mixed $existingDefaults = []
     ): array {
-        $typeDefinitions = self::normalizeTypeFields($typeFields);
+        $typeItems = self::decodeFieldList($typeFields);
+        $typeDefinitions = self::normalizeTypeFields($typeItems);
         $submittedItems = self::decodeFieldList($payload);
         $existingItems = self::decodeFieldList($existingDefaults);
 
@@ -127,8 +129,10 @@ final class PropertyFieldContract {
             }
         }
 
-        $submittedByUid = self::indexByUid($submittedItems);
-        $existingByUid = self::indexByUid($existingItems);
+        $submittedByUid = self::indexByUid($submittedItems, false);
+        $existingByUid = self::indexByUid($existingItems, false);
+        $explicitTypeUids = self::indexByUid($typeItems, false);
+        $typeUids = array_column($typeDefinitions, null, 'uid');
         $normalized = [];
 
         foreach (array_values($typeDefinitions) as $index => $fieldDefinition) {
@@ -136,10 +140,28 @@ final class PropertyFieldContract {
             if ($uid === '') {
                 $uid = 'legacy_' . $index;
             }
-            $submittedItem = $submittedByUid[$uid] ?? ($submittedItems[$index] ?? []);
-            $existingItem = $existingByUid[$uid] ?? ($existingItems[$index] ?? []);
+            $existingItem = self::valueFieldAt($existingByUid, $existingItems, $uid, $index);
+            // Old field types described positions only. The property definition owns their UIDs.
+            $legacySlot = $typeItems !== [] && !isset($explicitTypeUids[$uid]);
+            if ($existingItem === null && $legacySlot) {
+                $candidate = $existingItems[$index] ?? [];
+                if (($candidate['type'] ?? '') === $fieldDefinition['type'] && !isset($typeUids[$candidate['uid'] ?? ''])) {
+                    $existingItem = $candidate;
+                }
+            }
+            $propertyUid = ($existingItem['uid'] ?? '') !== '' ? $existingItem['uid'] : $uid;
+            $submittedItem = self::valueFieldAt($submittedByUid, $submittedItems, $propertyUid, $index);
+            if ($submittedItem === null && $legacySlot && $existingItem === null) {
+                $candidate = $submittedItems[$index] ?? [];
+                $candidateUid = $candidate['uid'] ?? '';
+                if (($candidate['type'] ?? '') === $fieldDefinition['type'] && !isset($typeUids[$candidateUid]) && !isset($existingByUid[$candidateUid])) {
+                    $submittedItem = $candidate;
+                }
+            }
+            $existingItem ??= [];
+            $submittedItem ??= $existingItem;
             $normalized[] = self::normalizeDefaultFieldItem($submittedItem, [
-                'uid' => $uid,
+                'uid' => $propertyUid,
                 'type' => strtolower(trim((string) ($fieldDefinition['type'] ?? 'text'))) ?: 'text',
             ], $propertyMeta, $existingItem, $index);
         }
@@ -151,17 +173,25 @@ final class PropertyFieldContract {
         mixed $payload,
         mixed $defaultFields = [],
         mixed $typeFields = [],
-        array $propertyMeta = []
+        array $propertyMeta = [],
+        mixed $storedFields = []
     ): array {
         $normalizedDefaults = self::normalizeDefaultFieldsForStorage($defaultFields, $typeFields, $propertyMeta, $defaultFields);
         $submittedItems = self::decodeFieldList($payload);
-        $submittedByUid = self::indexByUid($submittedItems);
+        $submittedByUid = self::indexByUid($submittedItems, false);
+        $storedItems = self::decodeFieldList($storedFields);
+        $storedByUid = self::indexByUid($storedItems, false);
         $normalized = [];
 
         foreach (array_values($normalizedDefaults) as $index => $defaultField) {
             $uid = (string) ($defaultField['uid'] ?? ('legacy_' . $index));
-            $submittedItem = $submittedByUid[$uid] ?? ($submittedItems[$index] ?? []);
-            $normalized[] = self::compactValueField($submittedItem, $defaultField);
+            $submittedItem = self::valueFieldAt($submittedByUid, $submittedItems, $uid, $index);
+            $storedItem = self::valueFieldAt($storedByUid, $storedItems, $uid, $index) ?? [];
+            if ($submittedItem === null && ($storedItem['type'] ?? '') === $defaultField['type'] && array_key_exists('value', $storedItem)) {
+                $normalized[] = ['uid' => $uid, 'type' => $defaultField['type'], 'value' => $storedItem['value']];
+            } else {
+                $normalized[] = self::compactValueField($submittedItem ?? $storedItem, $defaultField);
+            }
         }
 
         return array_values($normalized);
@@ -175,16 +205,141 @@ final class PropertyFieldContract {
     ): array {
         $normalizedDefaults = self::normalizeDefaultFieldsForStorage($defaultFields, $typeFields, $propertyMeta, $defaultFields);
         $storedItems = self::decodeFieldList($storedFields);
-        $storedByUid = self::indexByUid($storedItems);
+        $storedByUid = self::indexByUid($storedItems, false);
         $runtime = [];
 
         foreach (array_values($normalizedDefaults) as $index => $defaultField) {
             $uid = (string) ($defaultField['uid'] ?? ('legacy_' . $index));
-            $storedItem = $storedByUid[$uid] ?? ($storedItems[$index] ?? []);
+            $storedItem = self::valueFieldAt($storedByUid, $storedItems, $uid, $index) ?? [];
             $runtime[] = self::hydrateRuntimeField($defaultField, $storedItem);
         }
 
         return array_values($runtime);
+    }
+
+    // Only UID-less rows from older installations can identify a value by its position.
+    private static function valueFieldAt(array $byUid, array $items, string $uid, int $index): ?array {
+        if (isset($byUid[$uid])) {
+            return $byUid[$uid];
+        }
+        $item = $items[$index] ?? null;
+        return is_array($item) && ($item['uid'] ?? '') === '' ? $item : null;
+    }
+
+    public static function validateApiFields(array $fields, array $schema, bool $creating, array $context): OperationResult {
+        if (!array_is_list($fields)) {
+            return OperationResult::validation('fields must be a list.', $context);
+        }
+        $definitions = array_column($schema, null, 'uid');
+        $seen = [];
+        foreach ($fields as $index => $field) {
+            $uid = is_array($field) ? ($field['uid'] ?? null) : null;
+            $fieldContext = $context + ['field_index' => $index, 'uid' => is_string($uid) ? $uid : null];
+            if (!is_string($uid) || !isset($definitions[$uid])) {
+                return OperationResult::validation('An explicit field UID from the schema is required.', $fieldContext);
+            }
+            if (isset($seen[$uid])) {
+                return OperationResult::validation('Duplicate field UID.', $fieldContext);
+            }
+            $seen[$uid] = true;
+            $definition = $definitions[$uid];
+            if (array_key_exists('type', $field) && $field['type'] !== $definition['type']) {
+                return OperationResult::validation('Field type does not match the schema.', $fieldContext);
+            }
+            if (!array_key_exists('value', $field) || !self::validApiValue($field['value'], $definition)) {
+                return OperationResult::validation('Invalid field value.', $fieldContext + ['expected_type' => $definition['type']]);
+            }
+        }
+        if ($creating) {
+            foreach ($schema as $definition) {
+                if (!isset($seen[$definition['uid']]) && !empty($definition['required'])
+                    && !self::valueHasMeaningfulContent($definition['value'] ?? null)) {
+                    return OperationResult::validation('Required field has no value or default.', $context + ['uid' => $definition['uid']]);
+                }
+            }
+        }
+        return OperationResult::success();
+    }
+
+    private static function validApiValue(mixed $value, array $field): bool {
+        if (!empty($field['required']) && !self::valueHasMeaningfulContent($value)) {
+            return false;
+        }
+        $type = $field['type'];
+        if (self::isChoiceType($type)) {
+            $tokens = is_array($value) ? $value : [$value];
+            $keys = array_column($field['options'], 'key');
+            return array_is_list($tokens) && (!empty($field['multiple']) || count($tokens) <= 1)
+                && array_all($tokens, static fn($token) => is_string($token) && ($token === '' || in_array($token, $keys, true)));
+        }
+        if ($type === 'repeatable-group') {
+            $groups = empty($field['repeatable_property']) ? [$value] : $value;
+            if (!is_array($groups) || !array_is_list($groups)) {
+                return false;
+            }
+            $children = array_column($field['fields'], null, 'uid');
+            foreach ($groups as $rows) {
+                if (!is_array($rows) || !array_is_list($rows)) {
+                    return false;
+                }
+                foreach ($rows as $row) {
+                    $values = is_array($row) ? ($row['values'] ?? null) : null;
+                    if (!is_array($values) || array_diff_key($values, $children)) {
+                        return false;
+                    }
+                    foreach ($children as $uid => $child) {
+                        if (array_key_exists($uid, $values) ? !self::validApiValue($values[$uid], $child) : !empty($child['required'])) {
+                            return false;
+                        }
+                    }
+                }
+            }
+            return true;
+        }
+        if (empty($field['multiple'])) {
+            return self::validApiItem($value, $type);
+        }
+        if (!is_array($value) || !array_is_list($value)) {
+            return false;
+        }
+        foreach ($value as $item) {
+            if ($type !== 'date-range' && is_array($item) && !empty($field['repeatable_property']) && !empty($field['field_multiple'])) {
+                if (!array_is_list($item) || !array_all($item, static fn($part) => self::validApiItem($part, $type))) {
+                    return false;
+                }
+            } elseif (!self::validApiItem($item, $type)) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    private static function validApiItem(mixed $value, string $type): bool {
+        if ($type === 'date-range') {
+            return is_array($value) && $value !== [] && !array_diff_key($value, ['from' => true, 'to' => true])
+                && array_all($value, static fn($bound) => is_string($bound));
+        }
+        if ($type === 'number') {
+            return $value === '' || (is_numeric($value) && is_finite((float) $value));
+        }
+        if (in_array($type, ['file', 'image'], true) && is_int($value)) {
+            return $value > 0;
+        }
+        if (!is_string($value)) {
+            return false;
+        }
+        if ($value === '') {
+            return true;
+        }
+        return match ($type) {
+            'email' => filter_var($value, FILTER_VALIDATE_EMAIL) !== false,
+            'date' => preg_match('/^(\d{4})-(\d{2})-(\d{2})$/D', $value, $parts) === 1
+                && checkdate((int) $parts[2], (int) $parts[3], (int) $parts[1]),
+            'time' => preg_match('/^(?:[01]\d|2[0-3]):[0-5]\d(?::[0-5]\d(?:\.\d{1,3})?)?$/D', $value) === 1,
+            'datetime-local' => preg_match('/^(\S+)[T ](\S+)$/D', $value, $parts) === 1
+                && self::validApiItem($parts[1], 'date') && self::validApiItem($parts[2], 'time'),
+            default => true,
+        };
     }
 
     private static function normalizeDefaultFieldItem(
@@ -195,7 +350,10 @@ final class PropertyFieldContract {
         int $index
     ): array {
         $type = strtolower(trim((string) ($fieldDefinition['type'] ?? 'text'))) ?: 'text';
-        $uid = trim((string) ($sourceItem['uid'] ?? $fieldDefinition['uid'] ?? $existingItem['uid'] ?? ''));
+        $uid = trim((string) ($sourceItem['uid'] ?? ''));
+        if ($uid === '') {
+            $uid = trim((string) ($fieldDefinition['uid'] ?? $existingItem['uid'] ?? ''));
+        }
         if ($uid === '') {
             $uid = 'legacy_' . $index;
         }
@@ -519,9 +677,6 @@ final class PropertyFieldContract {
         }
 
         $selectedKeys = self::normalizeChoiceTokens($sourceValue);
-        if ($selectedKeys === [] && array_key_exists('default', $defaultField)) {
-            $selectedKeys = self::normalizeChoiceTokens($defaultField['default']);
-        }
 
         $selectedKeys = self::normalizeLegacyChoiceTokens($selectedKeys, (array) ($defaultField['options'] ?? []));
         $selectedKeys = array_values(array_filter($selectedKeys, static fn(string $key): bool => isset($allowedKeys[$key])));
@@ -1125,7 +1280,7 @@ final class PropertyFieldContract {
         return $tokens;
     }
 
-    private static function indexByUid(array $items): array {
+    private static function indexByUid(array $items, bool $includeLegacy = true): array {
         $indexed = [];
         foreach (array_values($items) as $index => $item) {
             if (!is_array($item)) {
@@ -1133,6 +1288,9 @@ final class PropertyFieldContract {
             }
             $uid = trim((string) ($item['uid'] ?? ''));
             if ($uid === '') {
+                if (!$includeLegacy) {
+                    continue;
+                }
                 $uid = 'legacy_' . $index;
             }
             if (!isset($indexed[$uid])) {

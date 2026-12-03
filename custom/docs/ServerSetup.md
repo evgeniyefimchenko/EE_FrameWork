@@ -1,5 +1,7 @@
 # Настройка веб-сервера
 
+<!-- @ee-align 257 | @ee-flow 11>3>8 -->
+
 Этот раздел описывает минимальную настройку Apache2 или Nginx для установки EE_FrameWork. Примеры используют нейтральные значения `example.com` и `/var/www/example.com/public_html`; замените их на путь и домен своего проекта.
 
 Цель конфигурации одна: все динамические запросы должны проходить через front controller `index.php`, а внутренние директории не должны открываться напрямую через HTTP.
@@ -8,10 +10,11 @@
 
 На сервере должны быть установлены:
 
-- PHP `8.0+`;
+- PHP `8.5+` для веб-сервера и CLI;
 - PHP-FPM или Apache PHP handler;
 - расширения PHP: `mysqli`, `mbstring`, `json`, `session`, `fileinfo`, `openssl`, `curl`;
 - MySQL или MariaDB;
+- для резервного копирования нужны расширение PHP `zip` и `mariadb-dump` или `mysqldump` в PATH процесса worker;
 - Git для развёртывания из репозитория;
 - TLS-сертификат для production-домена.
 
@@ -61,7 +64,7 @@ php inc/cli.php install:run \
   --db-pass=strong-password
 ```
 
-Рабочий `inc/configuration.php` создаётся установщиком и не должен попадать в публичный репозиторий.
+При первичной установке мастер создаёт `inc/configuration.php`. При переносе настроенного сайта разверните поставляемый конфиг и полное содержимое `uploads/` и `backups/`.
 
 ## Nginx
 
@@ -107,7 +110,7 @@ server {
 
     location = /index.php {
         include fastcgi_params;
-        fastcgi_pass unix:/run/php/php8.2-fpm.sock;
+        fastcgi_pass unix:/run/php/php8.5-fpm.sock;
         fastcgi_index index.php;
         fastcgi_read_timeout 300;
         fastcgi_param SCRIPT_FILENAME $document_root$fastcgi_script_name;
@@ -129,6 +132,8 @@ server {
     location ^~ /logs/ { return 403; }
     location ^~ /cache/ { return 403; }
     location ^~ /backups/ { return 403; }
+    location ^~ /tests/ { return 403; }
+    location ^~ /agent_temp/ { return 403; }
     location ^~ /uploads/tmp/ { return 403; }
 
     location ~ /\.(?!well-known) {
@@ -218,7 +223,7 @@ RewriteRule ^(.*)$ index.php?route=$1 [B,L,QSA]
 Если на сервере несколько версий PHP, укажите полный путь к нужному бинарнику:
 
 ```cron
-* * * * * cd /var/www/example.com/public_html && /usr/bin/php8.2 app/cron/run.php >/dev/null 2>&1
+* * * * * cd /var/www/example.com/public_html && /usr/bin/php8.5 app/cron/run.php >/dev/null 2>&1
 ```
 
 ## Smoke-проверка

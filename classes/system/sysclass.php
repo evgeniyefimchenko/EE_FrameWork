@@ -455,6 +455,7 @@ class SysClass {
      * Переадресует на указанную страницу с заданным HTTP кодом ответа
      * По умолчанию используется код 404 и редирект на главную страницу
      * Если заголовки уже были отправлены, использует JavaScript для редиректа
+     * @ee-align 257 | @ee-flow 11>3>8
      * @param int $code Код HTTP ответа
      * @param string $url URL для перенаправления
      */
@@ -462,7 +463,9 @@ class SysClass {
         $code_redirect = match ($code) {
             200 => '200 OK',
             301 => '301 Moved Permanently',
+            302 => '302 Found',
             307 => '307 Temporary Redirect',
+            308 => '308 Permanent Redirect',
             400 => '400 Bad Request',
             401 => '401 Unauthorized',
             403 => '403 Forbidden',
@@ -1061,6 +1064,7 @@ class SysClass {
 
         new Users(true);
         self::installAiProfilesSchema();
+        SchemaUpgrade::run(true);
 
         if (SafeMySQL::gi()->query('SHOW TABLES LIKE ?s', Constants::USERS_TABLE)->num_rows === 0) {
             throw new \RuntimeException('Users table was not created by installer.');
@@ -1579,62 +1583,67 @@ class SysClass {
             throw new \RuntimeException("Не удалось создать директорию резервных копий: {$backupDir}");
         }
 
-        $backupFile = "backup_" . date("Ymd") . ".sql";
-        $backupFilePath = "{$backupDir}/{$backupFile}";
-        $db = new SafeMySQL([
-            'host' => $host,
-            'user' => $user,
-            'pass' => $password,
-            'db' => $database
-        ]);
-        $hasMysqldump = (bool) shell_exec('command -v mysqldump');
-        if ($hasMysqldump) {
-            $tableArguments = '';
-            if ($includeTables !== []) {
-                $tableArguments = ' ' . implode(' ', array_map(
-                    static fn(string $tableName): string => escapeshellarg($tableName),
-                    array_values(array_unique(array_filter($includeTables, static fn($tableName): bool => is_string($tableName) && $tableName !== '')))
-                ));
+        // @ee-align 257 | @ee-flow 11>3>8
+        $program = null;
+        foreach (explode(PATH_SEPARATOR, (string) getenv('PATH')) as $directory) {
+            if ($directory === '') {
+                continue;
             }
-
-            $command = sprintf(
-                'mysqldump -h %s -u %s -p%s %s%s > %s',
-                escapeshellarg($host),
-                escapeshellarg($user),
-                escapeshellarg($password),
-                escapeshellarg($database),
-                $tableArguments,
-                escapeshellarg($backupFilePath)
-            );
-            exec($command, $output, $returnVar);
-            if ($returnVar !== 0) {
-                throw new \RuntimeException("Ошибка при выполнении mysqldump: " . implode("\n", $output));
+            foreach (['mariadb-dump', 'mysqldump'] as $name) {
+                $candidate = $directory . DIRECTORY_SEPARATOR . $name . (PHP_OS_FAMILY === 'Windows' ? '.exe' : '');
+                if (is_file($candidate) && is_executable($candidate)) {
+                    $program = $candidate;
+                    break 2;
+                }
             }
-        } else {
-            if ($includeTables !== []) {
-                throw new \RuntimeException('Для выборочного дампа таблиц требуется mysqldump.');
-            }
-            $dump = $db->dump();
-            if (file_put_contents($backupFilePath, $dump) === false) {
-                throw new \RuntimeException("Не удалось записать дамп базы данных в файл.");
-            }
+        }
+        if ($program === null) {
+            throw new \RuntimeException('Install mariadb-dump or mysqldump to back up the database.');
         }
 
-        $archiveFile = "{$backupFilePath}.zip";
-        $zip = new \ZipArchive();
-        if ($zip->open($archiveFile, \ZipArchive::CREATE) !== true) {
-            throw new \RuntimeException("Не удалось создать архивный файл.");
+        $backupFile = 'backup_' . date('Ymd') . '.sql';
+        $archive = $backupDir . DIRECTORY_SEPARATOR . $backupFile . '.zip';
+        $sql = tempnam($backupDir, '.sql-');
+        $partial = tempnam($backupDir, '.zip-');
+        try {
+            if ($sql === false || $partial === false) {
+                throw new \RuntimeException('Cannot create temporary dump files.');
+            }
+            $command = [$program, '--no-defaults', '--host=' . $host, '--user=' . $user, '--single-transaction',
+                '--quick', '--hex-blob', '--skip-lock-tables', '--no-tablespaces', '--', $database, ...$includeTables];
+            $process = proc_open($command, [0 => ['pipe', 'r'], 1 => ['file', $sql, 'wb'], 2 => ['pipe', 'w']],
+                $pipes, null, array_merge(getenv(), ['MYSQL_PWD' => $password]));
+            if (!is_resource($process)) {
+                throw new \RuntimeException('Cannot start database dump.');
+            }
+            fclose($pipes[0]);
+            $error = stream_get_contents($pipes[2]);
+            fclose($pipes[2]);
+            if (proc_close($process) !== 0 || !filesize($sql)) {
+                throw new \RuntimeException('Database dump failed: ' . trim((string) $error));
+            }
+
+            $zip = new \ZipArchive();
+            if ($zip->open($partial, \ZipArchive::OVERWRITE) !== true || !$zip->addFile($sql, $backupFile)) {
+                throw new \RuntimeException('Cannot create database archive.');
+            }
+            if ($archivePassword !== '' && !$zip->setEncryptionName($backupFile, \ZipArchive::EM_AES_256, $archivePassword)) {
+                throw new \RuntimeException('Cannot encrypt database archive.');
+            }
+            if (!$zip->close() || !rename($partial, $archive)) {
+                throw new \RuntimeException('Cannot finalize database archive.');
+            }
+            return $archive;
+        } finally {
+            unset($zip);
+            foreach ([$sql, $partial] as $path) {
+                if ($path !== false && is_file($path)) {
+                    unlink($path);
+                }
+            }
         }
-        if ($archivePassword !== '') {
-            $zip->setPassword($archivePassword);
-        }
-        if (!$zip->addFile($backupFilePath, $backupFile)) {
-            throw new \RuntimeException("Не удалось добавить файл в архив.");
-        }
-        $zip->close();
-        unlink($backupFilePath);
-        return $archiveFile;
     }
+
 
     /**
      * Конвертирует все ссылки контента src в base64 формат

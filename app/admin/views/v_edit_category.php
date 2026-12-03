@@ -1,4 +1,5 @@
-<?php if (!defined('ENV_SITE')) exit(header('Location: /', true, 301));
+<?php // @ee-align 257 | @ee-flow 11>3>8
+if (!defined('ENV_SITE')) exit(header('Location: /', true, 301));
 if (!count($allType)) {
    classes\helpers\ClassNotifications::addNotificationUser($this->logged_in, ['text' => 'Необходимо создать хотя бы один тип категории!', 'status' => 'info']);
    classes\system\SysClass::handleRedirect(200, '/admin/types_categories');
@@ -11,6 +12,11 @@ $categorySearchScopeMask = isset($categoryData['search_scope_mask']) ? (int) $ca
 <main>
     <form id="edit_category" action="/admin/category_edit/id/<?= $categoryData['category_id'] ?>" method="POST" enctype="multipart/form-data" novalidate>
         <input type="hidden" name="fake" value="1" />
+        <?php if ($storageCategory): ?>
+            <input type="hidden" name="preset" value="storage">
+            <input type="hidden" name="csrf" value="<?= \classes\system\CsrfService::tokenForUrl('/admin/category_edit/id/' . (int) $categoryData['category_id']) ?>">
+            <p class="alert alert-info mb-2"><?= htmlspecialchars($lang['sys.storage_category_help'], ENT_QUOTES, 'UTF-8') ?></p>
+        <?php endif; ?>
         <input type="hidden" name="language_code" value="<?= htmlspecialchars((string)($currentLanguageCode ?? ($categoryData['language_code'] ?? ee_get_default_content_lang_code())), ENT_QUOTES, 'UTF-8') ?>" />
         <input type="hidden" name="translation_source_id" value="<?= (int)($translationSourceId ?? 0) ?>" />
         <input type="hidden" id="count_pages" value="<?=$countPages?>" />
@@ -132,6 +138,7 @@ $categorySearchScopeMask = isset($categoryData['search_scope_mask']) ? (int) $ca
                                     <?= classes\system\Plugins::ee_generateModal('parents_modal', $lang['sys.categories'], classes\system\Plugins::renderCategoryTree($fullCategoriesTree))?>
                                 </div>
                                 <div class="row mb-3">
+                                    <?php if (!$storageCategory): ?>
                                     <div class="col-6 col-sm-3">
                                         <label for="status-input">Статус:</label>
                                             <?php $statuses = [['id' => 'active', 'name' => $lang['sys.active']], ['id' => 'disabled', 'name' => $lang['sys.blocked']], ['id' => 'hidden', 'name' => $lang['sys.not_confirmed']]] ?>
@@ -141,6 +148,7 @@ $categorySearchScopeMask = isset($categoryData['search_scope_mask']) ? (int) $ca
                                             <?php } ?>
                                         </select>
                                     </div>
+                                    <?php endif; ?>
                                 </div>
                                 <div class="row mb-3">
                                     <div class="col-12 col-sm-12">
@@ -167,10 +175,12 @@ $categorySearchScopeMask = isset($categoryData['search_scope_mask']) ? (int) $ca
                             </div>
                             <div class="row mb-3">
                                 <div class="col-12 col-xl-9">
+                                    <?php if (!$storageCategory): ?>
                                     <div class="card border-light shadow-sm">
                                         <div class="card-body">
                                             <div class="form-check mb-3">
-                                                <input class="form-check-input" type="checkbox" id="search_enabled-input" name="search_enabled" <?= $categorySearchEnabled ? 'checked' : '' ?>>
+                                                <input type="hidden" name="search_enabled" value="0">
+                                                <input class="form-check-input" type="checkbox" id="search_enabled-input" name="search_enabled" value="1" <?= $categorySearchEnabled ? 'checked' : '' ?>>
                                                 <label class="form-check-label" for="search_enabled-input"><?= htmlspecialchars((string) ($lang['sys.search_visibility_title'] ?? 'Показывать в поиске')) ?></label>
                                             </div>
                                             <div class="small text-muted mb-2"><?= htmlspecialchars((string) ($lang['sys.search_scope_help'] ?? 'Если отключить поиск у категории, она и вся её ветка перестанут появляться в выбранных контурах поиска.')) ?></div>
@@ -191,6 +201,7 @@ $categorySearchScopeMask = isset($categoryData['search_scope_mask']) ? (int) $ca
                                             </div>
                                         </div>
                                     </div>
+                                    <?php endif; ?>
                                 </div>
                             </div>
                         </div>

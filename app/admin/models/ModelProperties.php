@@ -11,6 +11,7 @@ use classes\system\PropertyFieldContract;
 /**
  * РњРѕРґРµР»СЊ СЂР°Р±РѕС‚С‹ СЃРѕ СЃРІРѕР№СЃС‚РІР°РјРё
  */
+// @ee-align 257 | @ee-flow 11>3>8 | @ee-intent use current property values on retries
 class ModelProperties {
 
     private const PROPERTY_WRITE_FIELDS = [
@@ -533,7 +534,8 @@ class ModelProperties {
         }
         // РџРѕР»СѓС‡Р°РµРј СЃРІРѕР№СЃС‚РІР°, СЃРІСЏР·Р°РЅРЅС‹Рµ СЃ СЌС‚РёРј РЅР°Р±РѕСЂРѕРј
         $sql_properties = '
-        SELECT p.property_id as property_id, p.name, p.default_values, p.is_multiple, p.is_required, p.sort, p.entity_type as property_entity_type, pt.fields AS type_fields
+        SELECT p.property_id, p.name, p.type_id, pt.name AS type_name, p.description, p.default_values,
+               p.is_multiple, p.is_required, p.sort, p.entity_type AS property_entity_type, pt.fields AS type_fields
         FROM ?n p
         JOIN ?n ps2p ON p.property_id = ps2p.property_id
         LEFT JOIN ?n pt ON pt.type_id = p.type_id
@@ -773,10 +775,22 @@ class ModelProperties {
      * @return mixed Р’РѕР·РІСЂР°С‰Р°РµС‚ РёРґРµРЅС‚РёС„РёРєР°С‚РѕСЂ Р·Р°РїРёСЃРё РІ СЃР»СѓС‡Р°Рµ СѓСЃРїРµС…Р° РёР»Рё false РІ СЃР»СѓС‡Р°Рµ РѕС€РёР±РєРё
      */
     public function updatePropertiesValueEntities(array $propertyData = [], string $languageCode = ENV_DEF_LANG): OperationResult {
-        static $propertyEntityTypeCache = [];
-        static $propertyRowCache = [];
-        static $existingValueCache = [];
+        $db = SafeMySQL::gi();
+        if ($db->getOne('SELECT @@session.in_transaction')) {
+            return $this->writePropertyValue($propertyData, $languageCode);
+        }
+        $db->query('START TRANSACTION');
+        try {
+            $result = $this->writePropertyValue($propertyData, $languageCode);
+            $db->query($result->isSuccess() ? 'COMMIT' : 'ROLLBACK');
+            return $result;
+        } catch (\Throwable $e) {
+            $db->query('ROLLBACK');
+            throw $e;
+        }
+    }
 
+    private function writePropertyValue(array $propertyData, string $languageCode): OperationResult {
         $propertyData['property_values'] = !empty($propertyData['fields']) ? $propertyData['fields'] : (!empty($propertyData['property_values']) ? $propertyData['property_values'] : false);
         $propertyData = SafeMySQL::gi()->filterArray($propertyData, self::PROPERTY_VALUE_WRITE_FIELDS);
         $propertyData = SysClass::ee_trimArrayValues($propertyData);
@@ -785,38 +799,41 @@ class ModelProperties {
             return OperationResult::validation('Не переданы обязательные поля для сохранения значения свойства', $propertyData);
         }
         $propertyId = (int) $propertyData['property_id'];
-        if (!array_key_exists($propertyId, $propertyEntityTypeCache)) {
-            $propertyEntityTypeCache[$propertyId] = (string) SafeMySQL::gi()->getOne(
-                'SELECT entity_type FROM ?n WHERE property_id = ?i',
-                Constants::PROPERTIES_TABLE,
-                $propertyId
-            );
-        }
-        $propEntityType = $propertyEntityTypeCache[$propertyId];
-        if ($propertyData['entity_type'] !== $propEntityType && $propEntityType !== 'all') {
-            return OperationResult::failure('Свойство недоступно для указанного типа сущности', 'property_value_entity_type_mismatch', $propertyData);
-        }
-        if (!array_key_exists($propertyId, $propertyRowCache)) {
-            $propertyRowCache[$propertyId] = SafeMySQL::gi()->getRow(
-                'SELECT p.name, p.type_id, p.default_values, p.is_multiple, p.is_required, pt.fields AS type_fields
-                 FROM ?n AS p
-                 LEFT JOIN ?n AS pt ON pt.type_id = p.type_id
-                 WHERE p.property_id = ?i
-                 LIMIT 1',
-                Constants::PROPERTIES_TABLE,
-                Constants::PROPERTY_TYPES_TABLE,
-                $propertyId
-            );
-        }
-        $propertyRow = $propertyRowCache[$propertyId];
+        $propertyRow = SafeMySQL::gi()->getRow(
+            'SELECT p.name, p.entity_type, p.type_id, p.default_values, p.is_multiple, p.is_required, pt.fields AS type_fields
+             FROM ?n AS p LEFT JOIN ?n AS pt ON pt.type_id = p.type_id WHERE p.property_id = ?i LIMIT 1',
+            Constants::PROPERTIES_TABLE,
+            Constants::PROPERTY_TYPES_TABLE,
+            $propertyId
+        );
         if (!$propertyRow) {
             return OperationResult::failure('Свойство не найдено для сохранения значения', 'property_value_property_not_found', $propertyData);
         }
+        if (!in_array($propertyRow['entity_type'], [$propertyData['entity_type'], 'all'], true)) {
+            return OperationResult::failure('Свойство недоступно для указанного типа сущности', 'property_value_entity_type_mismatch', $propertyData);
+        }
+        $existingValueRow = SafeMySQL::gi()->getRow(
+            'SELECT value_id, property_values FROM ?n WHERE entity_id = ?i AND property_id = ?i AND entity_type = ?s AND set_id = ?i AND language_code = ?s LIMIT 1 FOR UPDATE',
+            Constants::PROPERTY_VALUES_TABLE,
+            $propertyData['entity_id'],
+            $propertyId,
+            $propertyData['entity_type'],
+            $propertyData['set_id'],
+            $languageCode
+        );
+        $valueId = (int) ($existingValueRow['value_id'] ?? 0);
+        $requestedId = $propertyData['value_id'] ?? null;
+        if ((is_int($requestedId) || (is_string($requestedId) && ctype_digit($requestedId)))
+            && (int) $requestedId > 0 && (int) $requestedId !== $valueId) {
+            return OperationResult::validation('Значение свойства не принадлежит указанному объекту, набору или языку.');
+        }
+        unset($propertyData['value_id']);
         $propertyData['property_values'] = PropertyFieldContract::normalizeValueFieldsForStorage(
             $propertyData['property_values'],
             $propertyRow['default_values'] ?? [],
             $propertyRow['type_fields'] ?? [],
-            $propertyRow
+            $propertyRow,
+            $existingValueRow['property_values'] ?? []
         );
         if (empty($propertyData['property_values'])) {
             return OperationResult::failure('Не удалось нормализовать значение свойства', 'property_value_normalize_failed', $propertyData);
@@ -827,40 +844,8 @@ class ModelProperties {
                 return OperationResult::failure('Не удалось сериализовать значение свойства', 'property_value_json_encode_failed', $propertyData);
             }
         }
-        $valueId = $propertyData['value_id'] ?? null;
-        unset($propertyData['value_id']);
-        if (is_int($valueId) || (is_string($valueId) && ctype_digit($valueId))) {
-            $valueId = (int) $valueId;
-        } else {
-            $valueId = null;
-        }
-        $existingValueCacheKey = implode('|', [
-            (int) $propertyData['entity_id'],
-            $propertyId,
-            (string) $propertyData['entity_type'],
-            (int) $propertyData['set_id'],
-            (string) $languageCode,
-        ]);
-        $existingValueRow = null;
-        if (empty($valueId)) {
-            if (!array_key_exists($existingValueCacheKey, $existingValueCache)) {
-                $existingValueCache[$existingValueCacheKey] = SafeMySQL::gi()->getRow(
-                    'SELECT value_id, property_values FROM ?n WHERE entity_id = ?i AND property_id = ?i AND entity_type = ?s AND set_id = ?i AND language_code = ?s LIMIT 1',
-                    Constants::PROPERTY_VALUES_TABLE,
-                    $propertyData['entity_id'],
-                    $propertyId,
-                    $propertyData['entity_type'],
-                    $propertyData['set_id'],
-                    $languageCode
-                );
-            }
-            $existingValueRow = is_array($existingValueCache[$existingValueCacheKey]) ? $existingValueCache[$existingValueCacheKey] : null;
-            $valueId = (int) ($existingValueRow['value_id'] ?? 0);
-        } elseif (array_key_exists($existingValueCacheKey, $existingValueCache) && is_array($existingValueCache[$existingValueCacheKey])) {
-            $existingValueRow = $existingValueCache[$existingValueCacheKey];
-        }
-        if ($existingValueRow !== null && (string) ($existingValueRow['property_values'] ?? '') === (string) $propertyData['property_values']) {
-            return OperationResult::success((int) $valueId, '', 'noop');
+        if ($existingValueRow && (string) $existingValueRow['property_values'] === (string) $propertyData['property_values']) {
+            return OperationResult::success($valueId, '', 'noop');
         }
         Hook::run('preUpdatePropertiesValueEntities', $valueId, $propertyData);
         if (!empty($valueId)) {
@@ -884,10 +869,6 @@ class ModelProperties {
                 'action' => $action,
             ]);
         }
-        $existingValueCache[$existingValueCacheKey] = [
-            'value_id' => (int) $valueId,
-            'property_values' => (string) $propertyData['property_values'],
-        ];
         Hook::run('postUpdatePropertiesValueEntities', $valueId, $propertyData, $action);
         return OperationResult::success((int) $valueId, '', $action);
     }

@@ -5,7 +5,11 @@
  * Содержит языковые строки для английской локализации интерфейса EE_FrameWork.
  * /inc/langs/EN.php
  */
+// @ee-align 257 | @ee-flow 11>3>8
 $lang = [
+    'sys.create_storage_category' => 'Create internal storage',
+    'sys.storage_category' => 'Site data',
+    'sys.storage_category_help' => 'Manage this storage and its entries in the admin area. Public routes and internal search are disabled for this branch.',
     'sys.imports_profiles_list' => 'Import Profiles',
     'sys.imports_management' => 'Import Management',
     'sys.imports_new_profile_wp' => 'Create WordPress Profile',
@@ -647,7 +651,7 @@ $lang['sys.continue'] = 'Continue';
 $lang['sys.filtres'] = 'Filters';
 $lang['sys.search.title'] = 'Search';
 $lang['sys.backup_default_plan_recommended_name'] = 'Recommended local backup';
-$lang['sys.backup_default_plan_recommended_description'] = 'Database and critical project data: custom/, uploads/, .htaccess, inc/configuration.php.';
+$lang['sys.backup_default_plan_recommended_description'] = 'Database, custom/, uploads/, backups/, .htaccess and inc/configuration.php.';
 $lang['sys.backup_default_plan_db_only_name'] = 'Database only';
 $lang['sys.backup_default_plan_db_only_description'] = 'Full database dump without files.';
 $lang['sys.backup_default_plan_full_snapshot_name'] = 'Full snapshot without cache/logs';
@@ -732,6 +736,13 @@ $lang['sys.locked_until'] = 'Locked until';
 $lang['sys.linked_providers'] = 'Linked providers';
 $lang['sys.no_linked_providers'] = 'No linked external providers yet.';
 $lang['sys.api_key_access'] = 'API access';
+$lang['sys.api_key_scope'] = 'Key permissions';
+$lang['sys.api_key_invalid_parameters'] = 'Choose a key scope and use a name of up to 255 characters.';
+$lang['sys.api_key_scope_schema'] = 'Read property schema';
+$lang['sys.api_key_scope_content'] = 'Read and edit content';
+$lang['sys.api_key_label'] = 'Key name';
+$lang['sys.api_key_upgrade_required'] = 'Run php inc/cli.php ops:upgrade --apply before issuing a schema key.';
+$lang['sys.api_key_not_active'] = 'No active key with that ID was found.';
 $lang['sys.api_key_access_hint'] = 'Generate an API key for integrations. The key is shown only once immediately after generation.';
 $lang['sys.api_key_status'] = 'Key status';
 $lang['sys.api_key_missing'] = 'No active API key has been created';

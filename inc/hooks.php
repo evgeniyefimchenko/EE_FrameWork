@@ -1,4 +1,5 @@
 <?php
+// @ee-align 257 | @ee-flow 11>3>8
 
 /**
  * Евгений Ефимченко, efimchenko.com
@@ -1092,8 +1093,8 @@ function createSearchIndexCategory(int $categoryId, array $categoryData, string 
 
     try {
         $languageCode = (string) ($categoryData['language_code'] ?? ENV_DEF_LANG);
-        $searchOwnFields = ['title', 'short_description', 'description', 'status', 'search_enabled', 'search_scope_mask'];
-        $branchFields = ['parent_id', 'slug', 'route_path', 'language_code'];
+        $searchOwnFields = ['title', 'short_description', 'description', 'status'];
+        $branchFields = ['parent_id', 'slug', 'route_path', 'language_code', 'search_enabled', 'search_scope_mask'];
         $needsBranchReindex = $method === 'insert' || ee_hook_any_field_changed($categoryData, $branchFields);
         $needsOwnReindex = $method === 'insert' || ee_hook_any_field_changed($categoryData, $searchOwnFields);
 
@@ -1159,6 +1160,10 @@ function afterUpdatePageCacheHandler(int $pageId, array $pageData, string $metho
 function afterUpdateCategoryCacheHandler(int $categoryId, array $categoryData, string $method): void {
     if ($categoryId <= 0 || !in_array($method, ['insert', 'update'], true)) {
         return;
+    }
+
+    if ($method === 'insert' || ee_hook_any_field_changed($categoryData, ['status', 'parent_id', 'slug', 'route_path', 'language_code'])) {
+        \classes\system\Router::clearRouteCache();
     }
 
     if ($method === 'update' && !ee_hook_any_field_changed($categoryData, [

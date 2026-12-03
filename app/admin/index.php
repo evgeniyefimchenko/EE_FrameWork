@@ -33,6 +33,7 @@ use classes\helpers\ClassMessages;
  * Админ-панель
  */
 
+// @ee-align 257 | @ee-flow 11>3>8 | @ee-intent bind administrative key actions to their owner
 class ControllerAdmin Extends ControllerBase {
     /* Подключение traits */
 
@@ -663,16 +664,16 @@ use MessagesTrait,
         $canManageOwnApiKey = (int) ($this->users->data['user_role'] ?? 0) === Constants::ADMIN
             && (int) ($get_user_context['user_id'] ?? 0) === (int) $this->logged_in
             && (int) ($get_user_context['user_role'] ?? 0) === Constants::ADMIN;
-        $apiKeyMeta = null;
+        $apiKeys = [];
         if ($canManageOwnApiKey && !empty($get_user_context['user_id'])) {
-            ApiKeyService::ensureInfrastructure();
-            $apiKeyMeta = ApiKeyService::getActiveKeyMetaForUser((int) $get_user_context['user_id']);
+            $apiKeys = ApiKeyService::getActiveKeysForUser((int) $get_user_context['user_id']);
         }
 
         /* view */
         $this->view->set('user_context', $get_user_context);
         $this->view->set('can_manage_own_api_key', $canManageOwnApiKey);
-        $this->view->set('api_key_meta', $apiKeyMeta);
+        $this->view->set('api_key_meta', $apiKeys[0] ?? null);
+        $this->view->set('api_keys', $apiKeys);
         $this->view->set('user_property_set_ids', $userPropertySetIds);
         $this->view->set('user_properties_sets_data', $userPropertiesSetsData);
         $this->view->set('user_properties_language_code', $userPropertiesLanguageCode);
@@ -827,27 +828,31 @@ use MessagesTrait,
             exit();
         }
 
-        $currentUser = $this->users->getUserData($targetUserId);
-        if ((int) ($currentUser['user_role'] ?? 0) !== Constants::ADMIN) {
-            echo json_encode(['error' => 'API key is available only for administrator']);
+        $scope = $_POST['access_scope'] ?? null;
+        $label = $_POST['label'] ?? '';
+        if (!is_string($label) || !in_array($scope, [ApiKeyService::CONTENT_WRITE, ApiKeyService::SCHEMA_READ], true) || mb_strlen($label) > 255) {
+            echo json_encode(['error' => 'api_key_invalid_parameters', 'message' => $this->lang['sys.api_key_invalid_parameters']]);
             exit();
         }
-
         try {
-            ApiKeyService::ensureInfrastructure();
-            $generated = ApiKeyService::generateForUser($targetUserId, 'Administrator API key');
-            $meta = ApiKeyService::getActiveKeyMetaForUser($targetUserId);
-
+            $meta = ApiKeyService::generateForUser($targetUserId, $label, $scope);
+            $rawKey = $meta['api_key'];
+            unset($meta['api_key']);
+            header('Cache-Control: no-store');
             echo json_encode([
                 'error' => 'no',
-                'api_key' => (string) ($generated['api_key'] ?? ''),
+                'api_key' => $rawKey,
                 'meta' => $meta,
             ], JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
             exit();
         } catch (\Throwable $e) {
             echo json_encode([
                 'error' => 'api_key_generate_failed',
-                'message' => $e->getMessage(),
+                'message' => match (true) {
+                    $e instanceof \DomainException => $this->lang['sys.no_access'],
+                    $e instanceof \LogicException => $this->lang['sys.api_key_upgrade_required'],
+                    default => $this->lang['sys.error'],
+                },
             ], JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
             exit();
         }
@@ -881,8 +886,11 @@ use MessagesTrait,
             exit();
         }
 
-        ApiKeyService::ensureInfrastructure();
-        ApiKeyService::revokeActiveKeysForUser($targetUserId);
+        $apiKeyId = filter_var($_POST['api_key_id'] ?? null, FILTER_VALIDATE_INT, ['options' => ['min_range' => 1]]);
+        if (!$apiKeyId || !ApiKeyService::revokeForUser($targetUserId, $apiKeyId)) {
+            echo json_encode(['error' => 'api_key_not_active', 'message' => $this->lang['sys.api_key_not_active']]);
+            exit();
+        }
         echo json_encode([
             'error' => 'no',
             'meta' => null,

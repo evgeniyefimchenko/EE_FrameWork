@@ -1,5 +1,28 @@
 # Changelog
 
+## v5.6.0 - 2026-12-03
+
+<!-- @ee-align 257 | @ee-flow 11>3>8 -->
+
+### Added
+
+- Property inventory, private storage categories and language-specific field bindings for shared site values.
+- CLI commands to export, preview and apply content models across installations with different database IDs.
+- Repository skills for property modeling, Content API updates and model transfer.
+- Independently revocable API keys with a schema-only scope.
+- Resumable schema upgrades, snapshot verification and upload path relocation after restore.
+
+### Changed
+
+- The minimum PHP version is 8.5 for web and CLI. Existing installations report the deployed core version while keeping their site configuration.
+- Release checks cover installation, upgrade from 5.5.0, model transfer, API authorization and restoration into a separate database.
+
+### Fixed
+
+- Partial property writes preserve sibling fields. Unknown or repeated field UIDs reject the entire API request.
+- Health checks return a failure status for critical conditions or a missing health model.
+- Project backups include the distribution's `backups/` directory, exclude managed snapshots from recursive archiving and detect archive failures.
+
 ## v5.5.0 - 2026-07-14
 
 ### Added

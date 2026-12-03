@@ -1,6 +1,7 @@
 <?php if (!defined('ENV_SITE')) exit(header('Location: /', true, 301)); ?>
 <!-- Редактирование пользователя сайта -->
 <?php
+// @ee-align 257 | @ee-flow 11>3>8 | @ee-intent display the scope and owner action for each key
 $isProtectedSystemUser = in_array((int) ($user_context['user_role'] ?? 0), [\classes\system\Constants::ADMIN, \classes\system\Constants::SYSTEM], true);
 $showUserPropertiesTab = empty($user_context['new_user']);
 $userPropertiesSetsData = is_array($user_properties_sets_data ?? null) ? $user_properties_sets_data : [];
@@ -200,83 +201,73 @@ $userPropertiesLanguageCode = (string) ($user_properties_language_code ?? (funct
                                     <div class="text-muted small"><?= $lang['sys.no_linked_providers'] ?></div>
                                 <?php } ?>
                             </div>
-                            <?php if (!empty($can_manage_own_api_key)) { ?>
-                                <div class="card border-0 bg-light mt-4">
+                            <?php if (!empty($can_manage_own_api_key)) {
+                                $escape = static fn($value) => htmlspecialchars((string) $value, ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8');
+                                $scopeLabels = [
+                                    \classes\system\ApiKeyService::SCHEMA_READ => $lang['sys.api_key_scope_schema'],
+                                    \classes\system\ApiKeyService::CONTENT_WRITE => $lang['sys.api_key_scope_content'],
+                                ];
+                                $userId = (int) $user_context['user_id'];
+                                $generateUrl = '/admin/user_api_key_generate/id/' . $userId;
+                                $revokeUrl = '/admin/user_api_key_revoke/id/' . $userId;
+                            ?>
+                                <section class="card border-0 bg-light mt-4" aria-labelledby="api-key-heading">
                                     <div class="card-body">
-                                        <h5 class="card-title mb-3"><?= htmlspecialchars((string) ($lang['sys.api_key_access'] ?? 'API-доступ')) ?></h5>
-                                        <p class="text-muted mb-3"><?= htmlspecialchars((string) ($lang['sys.api_key_access_hint'] ?? 'Сгенерируйте API-ключ для интеграций. Ключ показывается только один раз сразу после генерации.')) ?></p>
-                                        <div class="row g-3 align-items-end">
-                                            <div class="col-md-6">
-                                                <label class="form-label"><?= htmlspecialchars((string) ($lang['sys.api_key_status'] ?? 'Статус ключа')) ?></label>
-                                                <div id="api-key-status" class="form-control bg-white">
-                                                    <?php if (!empty($api_key_meta)) { ?>
-                                                        <span class="badge text-bg-success"><?= htmlspecialchars((string) ($lang['sys.active'] ?? 'active')) ?></span>
-                                                        <span class="ms-2 text-muted"><?= htmlspecialchars((string) ($api_key_meta['key_prefix'] ?? '')) ?>...</span>
-                                                    <?php } else { ?>
-                                                        <span class="text-muted"><?= htmlspecialchars((string) ($lang['sys.api_key_missing'] ?? 'Активный API-ключ не создан')) ?></span>
+                                        <h5 id="api-key-heading" class="card-title"><?= $escape($lang['sys.api_key_access']) ?></h5>
+                                        <p class="text-muted"><?= $escape($lang['sys.api_key_access_hint']) ?></p>
+                                        <div class="row g-2 align-items-end">
+                                            <div class="col-md-4">
+                                                <label for="api-key-label" class="form-label"><?= $escape($lang['sys.api_key_label']) ?></label>
+                                                <input id="api-key-label" class="form-control" maxlength="255">
+                                            </div>
+                                            <div class="col-md-4">
+                                                <label for="api-key-scope" class="form-label"><?= $escape($lang['sys.api_key_scope']) ?></label>
+                                                <select id="api-key-scope" class="form-select">
+                                                    <?php foreach ($scopeLabels as $scope => $label) { ?>
+                                                        <option value="<?= $escape($scope) ?>"><?= $escape($label) ?></option>
                                                     <?php } ?>
-                                                </div>
+                                                </select>
                                             </div>
-                                            <div class="col-md-3">
-                                                <button
-                                                    type="button"
-                                                    class="btn btn-outline-primary w-100"
-                                                    id="generate-api-key-btn"
-                                                    data-user-id="<?= (int) ($user_context['user_id'] ?? 0) ?>"
-                                                    data-action-url="<?= htmlspecialchars(\classes\system\CsrfService::appendToUrl('/admin/user_api_key_generate/id/' . (int) ($user_context['user_id'] ?? 0)), ENT_QUOTES, 'UTF-8') ?>"
-                                                    data-generate-label="<?= htmlspecialchars((string) ($lang['sys.api_key_generate'] ?? 'Сгенерировать ключ')) ?>"
-                                                    data-regenerate-label="<?= htmlspecialchars((string) ($lang['sys.api_key_regenerate'] ?? 'Перегенерировать ключ')) ?>"
-                                                    data-pending-label="<?= htmlspecialchars((string) ($lang['sys.api_key_pending'] ?? 'Генерация...')) ?>"
-                                                    data-success-text="<?= htmlspecialchars((string) ($lang['sys.api_key_generate_success'] ?? 'API-ключ сгенерирован')) ?>"
-                                                >
-                                                    <?= htmlspecialchars((string) (!empty($api_key_meta) ? ($lang['sys.api_key_regenerate'] ?? 'Перегенерировать ключ') : ($lang['sys.api_key_generate'] ?? 'Сгенерировать ключ'))) ?>
-                                                </button>
-                                            </div>
-                                            <div class="col-md-3">
-                                                <button
-                                                    type="button"
-                                                    class="btn btn-outline-danger w-100"
-                                                    id="revoke-api-key-btn"
-                                                    data-user-id="<?= (int) ($user_context['user_id'] ?? 0) ?>"
-                                                    data-action-url="<?= htmlspecialchars(\classes\system\CsrfService::appendToUrl('/admin/user_api_key_revoke/id/' . (int) ($user_context['user_id'] ?? 0)), ENT_QUOTES, 'UTF-8') ?>"
-                                                    data-confirm-text="<?= htmlspecialchars((string) ($lang['sys.api_key_revoke_confirm'] ?? 'Отозвать активный API-ключ?')) ?>"
-                                                    data-pending-label="<?= htmlspecialchars((string) ($lang['sys.api_key_pending_revoke'] ?? 'Отзыв...')) ?>"
-                                                    data-success-text="<?= htmlspecialchars((string) ($lang['sys.api_key_revoke_success'] ?? 'API-ключ отозван')) ?>"
-                                                    <?= empty($api_key_meta) ? 'disabled' : '' ?>
-                                                >
-                                                    <?= htmlspecialchars((string) ($lang['sys.api_key_revoke'] ?? 'Отозвать ключ')) ?>
+                                            <div class="col-md-auto">
+                                                <button type="button" class="btn btn-outline-primary" id="generate-api-key-btn"
+                                                    data-action-url="<?= $escape($generateUrl) ?>" data-csrf="<?= $escape(\classes\system\CsrfService::tokenForUrl($generateUrl)) ?>"
+                                                    data-success-text="<?= $escape($lang['sys.api_key_generate_success']) ?>">
+                                                    <?= $escape($lang['sys.api_key_generate']) ?>
                                                 </button>
                                             </div>
                                         </div>
-                                        <div class="mt-3">
-                                            <label for="generated-api-key-output" class="form-label"><?= htmlspecialchars((string) ($lang['sys.api_key_once'] ?? 'Сгенерированный ключ')) ?></label>
-                                            <textarea id="generated-api-key-output" class="form-control" rows="3" readonly placeholder="<?= htmlspecialchars((string) ($lang['sys.api_key_once_placeholder'] ?? 'Новый ключ появится здесь только после генерации.')) ?>"></textarea>
+                                        <div class="mt-3" id="generated-api-key" hidden>
+                                            <label for="generated-api-key-output" class="form-label"><?= $escape($lang['sys.api_key_once']) ?></label>
+                                            <textarea id="generated-api-key-output" class="form-control" rows="2" readonly></textarea>
                                         </div>
-                                        <div
-                                            class="small text-muted mt-2"
-                                            id="api-key-meta"
-                                            data-never-label="<?= htmlspecialchars((string) ($lang['sys.never'] ?? 'никогда')) ?>"
-                                            data-prefix-label="<?= htmlspecialchars((string) ($lang['sys.api_key_prefix'] ?? 'Префикс')) ?>"
-                                            data-created-label="<?= htmlspecialchars((string) ($lang['sys.date_create'] ?? 'Дата создания')) ?>"
-                                            data-last-used-label="<?= htmlspecialchars((string) ($lang['sys.api_key_last_used'] ?? 'Последнее использование')) ?>"
-                                            data-last-ip-label="<?= htmlspecialchars((string) ($lang['sys.api_key_last_ip'] ?? 'Последний IP')) ?>"
-                                            data-missing-label="<?= htmlspecialchars((string) ($lang['sys.api_key_missing'] ?? 'Активный API-ключ не создан')) ?>"
-                                            data-access-only-admin="<?= htmlspecialchars((string) ($lang['sys.api_key_access_only_admin'] ?? 'API пока доступен только администратору CMS.')) ?>"
-                                            data-active-label="<?= htmlspecialchars((string) ($lang['sys.active'] ?? 'active')) ?>"
-                                        >
-                                            <?php if (!empty($api_key_meta)) { ?>
-                                                <div><strong><?= htmlspecialchars((string) ($lang['sys.api_key_prefix'] ?? 'Префикс')) ?>:</strong> <?= htmlspecialchars((string) (($api_key_meta['key_prefix'] ?? '') . '...')) ?></div>
-                                                <div><strong><?= htmlspecialchars((string) ($lang['sys.date_create'] ?? 'Дата создания')) ?>:</strong> <?= htmlspecialchars((string) ($api_key_meta['created_at'] ?? '')) ?></div>
-                                                <div><strong><?= htmlspecialchars((string) ($lang['sys.api_key_last_used'] ?? 'Последнее использование')) ?>:</strong> <?= htmlspecialchars((string) (($api_key_meta['last_used_at'] ?? '') ?: ($lang['sys.never'] ?? 'никогда'))) ?></div>
-                                                <?php if (!empty($api_key_meta['last_used_ip'])) { ?>
-                                                    <div><strong><?= htmlspecialchars((string) ($lang['sys.api_key_last_ip'] ?? 'Последний IP')) ?>:</strong> <?= htmlspecialchars((string) $api_key_meta['last_used_ip']) ?></div>
-                                                <?php } ?>
-                                            <?php } else { ?>
-                                                <?= htmlspecialchars((string) ($lang['sys.api_key_access_only_admin'] ?? 'API пока доступен только администратору CMS.')) ?>
-                                            <?php } ?>
+                                        <p class="text-muted mt-3" id="api-key-empty" <?= empty($api_keys) ? '' : 'hidden' ?>><?= $escape($lang['sys.api_key_missing']) ?></p>
+                                        <div class="table-responsive mt-3" id="api-key-table" <?= empty($api_keys) ? 'hidden' : '' ?>>
+                                            <table class="table align-middle mb-0" aria-labelledby="api-key-heading">
+                                                <thead><tr>
+                                                    <?php foreach (['sys.api_key_label', 'sys.api_key_scope', 'sys.api_key_prefix', 'sys.date_create', 'sys.api_key_last_used', 'sys.api_key_last_ip', 'sys.actions'] as $heading) { ?>
+                                                        <th scope="col"><?= $escape($lang[$heading]) ?></th>
+                                                    <?php } ?>
+                                                </tr></thead>
+                                                <tbody id="api-key-list"
+                                                    data-revoke-url="<?= $escape($revokeUrl) ?>" data-csrf="<?= $escape(\classes\system\CsrfService::tokenForUrl($revokeUrl)) ?>"
+                                                    data-confirm-text="<?= $escape($lang['sys.api_key_revoke_confirm']) ?>"
+                                                    data-success-text="<?= $escape($lang['sys.api_key_revoke_success']) ?>">
+                                                    <?php foreach ([...$api_keys, []] as $key) { ?>
+                                                        <tr <?= $key ? 'data-key-id="' . (int) $key['api_key_id'] . '"' : 'id="api-key-template" hidden' ?>>
+                                                            <th scope="row" data-field="label"><?= $escape($key['label'] ?? '') ?></th>
+                                                            <td data-field="scope"><?= $escape($scopeLabels[$key['access_scope'] ?? ''] ?? '') ?></td>
+                                                            <td><code data-field="key_prefix"><?= $escape($key['key_prefix'] ?? '') ?></code></td>
+                                                            <td data-field="created_at"><?= $escape($key['created_at'] ?? '') ?></td>
+                                                            <td><?= $escape($key['last_used_at'] ?? '-') ?></td>
+                                                            <td><?= $escape($key['last_used_ip'] ?? '-') ?></td>
+                                                            <td><button type="button" class="btn btn-sm btn-outline-danger revoke-api-key"><?= $escape($lang['sys.api_key_revoke']) ?></button></td>
+                                                        </tr>
+                                                    <?php } ?>
+                                                </tbody>
+                                            </table>
                                         </div>
                                     </div>
-                                </div>
+                                </section>
                             <?php } ?>
                         </div>
                         <!-- Содержимое для комментария -->

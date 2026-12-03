@@ -9,10 +9,12 @@ use classes\system\LegalConsentService;
 use classes\system\PropertyFieldContract;
 use classes\system\RedirectService;
 use classes\system\SysClass;
+use classes\system\StorageCategoryService;
 use classes\system\WordpressImporter;
 use custom\PublicMapProvider;
 use custom\SiteContentProvisioner;
 
+/** @ee-align 257 | @ee-flow 11>3>8 */
 class ModelPublicCatalog {
 
     private array $propertyIdCache = [];
@@ -49,7 +51,7 @@ class ModelPublicCatalog {
              FROM ?n AS p
              JOIN ?n AS c ON c.category_id = p.category_id
              JOIN ?n AS t ON t.type_id = c.type_id
-             WHERE p.status = ?s
+             WHERE p.status = ?s' . StorageCategoryService::publicCondition('p.category_id') . '
                AND p.language_code = ?s
                AND c.status = ?s
                AND c.language_code = ?s
@@ -788,7 +790,7 @@ class ModelPublicCatalog {
              FROM ?n AS p
              JOIN ?n AS c ON c.category_id = p.category_id
              JOIN ?n AS t ON t.type_id = c.type_id
-             WHERE p.language_code = ?s
+             WHERE p.language_code = ?s' . StorageCategoryService::publicCondition('p.category_id') . '
                AND p.status = ?s
                AND t.language_code = ?s
                AND t.name IN (?a)
@@ -893,7 +895,7 @@ class ModelPublicCatalog {
         $sql = 'SELECT p.page_id, p.title, p.slug, p.route_path, p.short_description, p.description, p.sort_order, p.created_at, p.updated_at, c.title AS category_title
                 FROM ?n AS p
                 JOIN ?n AS c ON c.category_id = p.category_id
-                WHERE p.category_id IN (?a)
+                WHERE p.category_id IN (?a)' . StorageCategoryService::publicCondition('p.category_id') . '
                   AND p.status = ?s
                   AND p.language_code = ?s';
         $params = [Constants::PAGES_TABLE, Constants::CATEGORIES_TABLE, $categoryIds, 'active', $languageCode];
@@ -925,7 +927,7 @@ class ModelPublicCatalog {
 
         $sql = 'SELECT COUNT(*)
                 FROM ?n AS p
-                WHERE p.category_id IN (?a)
+                WHERE p.category_id IN (?a)' . StorageCategoryService::publicCondition('p.category_id') . '
                   AND p.status = ?s
                   AND p.language_code = ?s';
         $params = [Constants::PAGES_TABLE, $categoryIds, 'active', $languageCode];
@@ -1017,7 +1019,7 @@ class ModelPublicCatalog {
                 FROM ?n AS p
                 JOIN ?n AS c ON c.category_id = p.category_id
                 JOIN ?n AS t ON t.type_id = c.type_id
-                WHERE p.status = ?s
+                WHERE p.status = ?s' . StorageCategoryService::publicCondition('p.category_id') . '
                   AND p.language_code = ?s
                   AND t.language_code = ?s
                   AND t.name IN (?a)';
@@ -1085,7 +1087,7 @@ class ModelPublicCatalog {
              FROM ?n AS p
              JOIN ?n AS c ON c.category_id = p.category_id
              JOIN ?n AS t ON t.type_id = c.type_id
-             WHERE p.status = ?s
+             WHERE p.status = ?s' . StorageCategoryService::publicCondition('p.category_id') . '
                AND p.language_code = ?s
                AND t.language_code = ?s
                AND t.name IN (?a)
@@ -1244,7 +1246,7 @@ class ModelPublicCatalog {
              FROM ?n AS p
              JOIN ?n AS c ON c.category_id = p.category_id
              JOIN ?n AS t ON t.type_id = c.type_id
-             WHERE p.status = ?s
+             WHERE p.status = ?s' . StorageCategoryService::publicCondition('p.category_id') . '
                AND p.language_code = ?s
                AND c.status = ?s
                AND c.language_code = ?s
@@ -1304,7 +1306,7 @@ class ModelPublicCatalog {
                 'SELECT COUNT(*)
                  FROM ?n AS c
                  JOIN ?n AS t ON t.type_id = c.type_id
-                 WHERE c.parent_id IS NULL AND c.status = ?s AND c.language_code = ?s
+                 WHERE c.parent_id IS NULL' . StorageCategoryService::publicCondition('c.category_id') . ' AND c.status = ?s AND c.language_code = ?s
                    AND t.language_code = ?s AND t.name IN (?a)',
                 Constants::CATEGORIES_TABLE,
                 Constants::CATEGORIES_TYPES_TABLE,
@@ -1317,7 +1319,7 @@ class ModelPublicCatalog {
                 'SELECT COUNT(*)
                  FROM ?n AS c
                  JOIN ?n AS t ON t.type_id = c.type_id
-                 WHERE c.parent_id IS NOT NULL AND c.status = ?s AND c.language_code = ?s
+                 WHERE c.parent_id IS NOT NULL' . StorageCategoryService::publicCondition('c.category_id') . ' AND c.status = ?s AND c.language_code = ?s
                    AND t.language_code = ?s AND t.name IN (?a)',
                 Constants::CATEGORIES_TABLE,
                 Constants::CATEGORIES_TYPES_TABLE,
@@ -1331,7 +1333,7 @@ class ModelPublicCatalog {
                  FROM ?n AS p
                  JOIN ?n AS c ON c.category_id = p.category_id
                  JOIN ?n AS t ON t.type_id = c.type_id
-                 WHERE p.status = ?s AND p.language_code = ?s
+                 WHERE p.status = ?s' . StorageCategoryService::publicCondition('p.category_id') . ' AND p.language_code = ?s
                    AND c.language_code = ?s
                    AND t.language_code = ?s
                    AND t.name IN (?a)',
@@ -1345,8 +1347,10 @@ class ModelPublicCatalog {
                 ['Тип записи: Objects', 'Objects', 'Объекты']
             ),
             'owners_total' => (int) SafeMySQL::gi()->getOne(
-                'SELECT COUNT(DISTINCT user_id) FROM ?n',
-                Constants::PAGE_USER_LINKS_TABLE
+                'SELECT COUNT(DISTINCT links.user_id) FROM ?n AS links JOIN ?n AS p ON p.page_id = links.page_id'
+                    . StorageCategoryService::publicCondition('p.category_id'),
+                Constants::PAGE_USER_LINKS_TABLE,
+                Constants::PAGES_TABLE
             ),
         ];
     }
@@ -1871,7 +1875,7 @@ class ModelPublicCatalog {
         $rows = SafeMySQL::gi()->getAll(
             'SELECT category_id, title, parent_id, type_id, short_description, description
              FROM ?n
-             WHERE status = ?s AND language_code = ?s
+             WHERE status = ?s' . StorageCategoryService::publicCondition('category_id') . ' AND language_code = ?s
              ORDER BY category_id ASC',
             Constants::CATEGORIES_TABLE,
             'active',

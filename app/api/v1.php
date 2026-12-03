@@ -7,6 +7,7 @@ use classes\system\ControllerBase;
 use classes\system\Logger;
 use classes\system\SysClass;
 
+// @ee-align 257 | @ee-flow 11>3>8 | @ee-intent expose assigned fields through authenticated discovery
 final class ControllerV1 extends ControllerBase {
 
     private const AUTH_WINDOW_SECONDS = 60;
@@ -26,10 +27,12 @@ final class ControllerV1 extends ControllerBase {
             'version' => 'v1',
             'endpoints' => [
                 'GET /api/v1/pages/id/{id}',
+                'GET /api/v1/pages/schema?category_id={category_id}',
                 'POST /api/v1/pages',
                 'PUT /api/v1/pages/id/{id}',
                 'PATCH /api/v1/pages/id/{id}',
                 'GET /api/v1/categories/id/{id}',
+                'GET /api/v1/categories/schema?type_id={type_id}',
                 'POST /api/v1/categories',
                 'PUT /api/v1/categories/id/{id}',
                 'PATCH /api/v1/categories/id/{id}',
@@ -38,6 +41,7 @@ final class ControllerV1 extends ControllerBase {
                 'header' => 'Authorization: Bearer {api_key}',
                 'alt_header' => 'X-API-Key: {api_key}',
                 'role' => 'admin',
+                'scopes' => [ApiKeyService::SCHEMA_READ, ApiKeyService::CONTENT_WRITE],
             ],
         ]);
     }
@@ -56,11 +60,39 @@ final class ControllerV1 extends ControllerBase {
             return;
         }
 
-        $service = $this->getContentApi();
         $method = strtoupper((string) ($_SERVER['REQUEST_METHOD'] ?? 'GET'));
         $this->enforceRateLimit($auth, $method);
+        $schemaRead = $method === 'GET' && $params === ['schema'];
+        if ($auth['access_scope'] !== ApiKeyService::CONTENT_WRITE
+            && !($auth['access_scope'] === ApiKeyService::SCHEMA_READ && $schemaRead)) {
+            $this->respondJsonError('API key does not grant access to this route.', 'api_scope_forbidden', 403);
+            return;
+        }
+        $service = $this->getContentApi();
+        if (($params[0] ?? '') === 'schema') {
+            if ($params !== ['schema']) {
+                $this->respondJsonError('Unknown schema route.', 'route_not_found', 404);
+                return;
+            }
+            if ($method !== 'GET') {
+                $this->respondJsonError('Schema requires GET.', 'method_not_allowed', 405, ['allowed' => ['GET']]);
+                return;
+            }
+            $contextKey = $entityType === 'page' ? 'category_id' : 'type_id';
+            $contextId = filter_var($_GET[$contextKey] ?? null, FILTER_VALIDATE_INT, ['options' => ['min_range' => 1]]);
+            $languageCode = (string) ($_GET['language_code'] ?? '');
+            $result = $service->getEntitySchema($entityType, (int) $contextId, $languageCode);
+            if ($result->isSuccess()) {
+                $this->logApiAudit('schema_read', $auth, $entityType, $method, 0, [$contextKey => $contextId, 'language_code' => $languageCode]);
+            }
+            $this->respondOperationResult($result);
+            return;
+        }
         $entityId = $this->extractEntityId($params);
         $payload = $this->readJsonPayload();
+        if (isset($_GET['language_code'])) {
+            $payload['language_code'] ??= $payload[$entityType]['language_code'] ?? $payload['entity']['language_code'] ?? (string) $_GET['language_code'];
+        }
 
         if ($method === 'GET') {
             if ($entityId <= 0) {
@@ -80,7 +112,7 @@ final class ControllerV1 extends ControllerBase {
         if ($method === 'POST') {
             $result = $service->createEntity($entityType, $payload);
             if ($result->isSuccess()) {
-                $createdId = (int) ($result->getData()['entity_id'] ?? $result->getData()['id'] ?? 0);
+                $createdId = (int) ($result->getData()['entity'][$entityType === 'page' ? 'page_id' : 'category_id'] ?? 0);
                 $this->logApiAudit('entity_created', $auth, $entityType, $method, $createdId, [
                     'payload_keys' => array_keys($payload),
                 ]);
@@ -114,7 +146,6 @@ final class ControllerV1 extends ControllerBase {
             return $this->apiAuth;
         }
 
-        ApiKeyService::ensureInfrastructure();
         $rawKey = ApiKeyService::extractRequestApiKey();
         if ($rawKey === '') {
             $this->enforceAnonymousAuthRateLimit('missing_key');
@@ -325,7 +356,7 @@ final class ControllerV1 extends ControllerBase {
             return;
         }
 
-        $status = $result->getCode() === 'entity_not_found' ? 404 : $failureStatus;
+        $status = in_array($result->getCode(), ['entity_not_found', 'schema_context_not_found'], true) ? 404 : $failureStatus;
         $this->respondJson([
             'success' => false,
             'error' => $result->getMessage('Operation failed.'),
@@ -345,6 +376,7 @@ final class ControllerV1 extends ControllerBase {
     private function respondJson(array $payload, int $status = 200): void {
         http_response_code($status);
         header('Content-Type: application/json; charset=utf-8');
+        header('Cache-Control: no-store');
         echo json_encode($payload, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
         exit;
     }

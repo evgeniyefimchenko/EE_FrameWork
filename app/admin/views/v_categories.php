@@ -1,4 +1,5 @@
-<?php if (!defined('ENV_SITE')) exit(header('Location: /', true, 301)); ?>
+<?php // @ee-align 257 | @ee-flow 11>3>8
+if (!defined('ENV_SITE')) exit(header('Location: /', true, 301)); ?>
 <!-- Таблица категорий -->
 <main>
     <div class="container-fluid px-4">
@@ -13,6 +14,7 @@
            class="btn btn-info mx-1 float-end">
             <i class="fa fa-plus-circle"></i>&nbsp;<?= $lang['sys.add'] ?>
         </a>        
+        <a href="/admin/category_edit/id?preset=storage&amp;language_code=<?= rawurlencode($currentContentLanguageCode) ?>" class="btn btn-outline-secondary mx-1 float-end"><?= htmlspecialchars($lang['sys.create_storage_category'], ENT_QUOTES, 'UTF-8') ?></a>
         <h1 class="mt-4"><?= $lang['sys.categories'] ?></h1>
         <?php if ($showContentLanguageSwitcher): ?>
             <div class="d-flex flex-wrap align-items-center gap-2 mb-3">

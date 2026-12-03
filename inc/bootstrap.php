@@ -1,5 +1,8 @@
 <?php
 
+// @ee-align 257 | @ee-flow 11>3>8
+require_once __DIR__ . '/startup.php';
+
 if (!function_exists('ee_split_host_and_port')) {
     function ee_split_host_and_port(string $value): array {
         $value = trim(strtolower($value));
@@ -616,6 +619,9 @@ if (!function_exists('ee_collect_lang_codes')) {
 
 if (!function_exists('ee_load_config_value')) {
     function ee_load_config_value(string $key, mixed $default = null): mixed {
+        if ($key === 'ENV_VERSION_CORE') {
+            return require __DIR__ . '/version.php';
+        }
         static $rawConfig = null;
         if ($rawConfig === null) {
             $rawConfig = require __DIR__ . '/configuration.php';
@@ -913,6 +919,8 @@ if (!function_exists('ee_load_raw_config')) {
 
 if (!function_exists('ee_finalize_config')) {
     function ee_finalize_config(array $config): array {
+        // Existing installations keep their configuration when the core is upgraded.
+        $config['ENV_VERSION_CORE'] = ee_load_config_value('ENV_VERSION_CORE');
         $config['ENV_REQUEST_SCHEME'] = ee_get_request_scheme();
         $config['ENV_REQUEST_HOST'] = ee_get_request_host();
         $config['ENV_DOMEN_PROTOCOL'] = ee_get_effective_site_scheme($config) . '://';
@@ -1068,7 +1076,6 @@ if (!function_exists('ee_bootstrap_prepare_core')) {
         }
 
         ee_define_config_constants($config);
-        require_once __DIR__ . '/startup.php';
         ee_apply_canonical_redirect($config);
         ee_define_request_snapshot();
         ee_register_shutdown_logger();

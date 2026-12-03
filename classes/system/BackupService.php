@@ -15,7 +15,7 @@ class BackupService {
     private const DEFAULT_JOB_LOCK_TTL_SEC = 7200;
     private const DEFAULT_TARGET_TIMEOUT_SEC = 30;
     private const DEFAULT_PLAN_CODE = 'backup-local-recommended';
-    private const DEFAULT_PLAN_FILE_ITEMS = ['custom', 'uploads', 'htaccess', 'configuration'];
+    private const DEFAULT_PLAN_FILE_ITEMS = ['custom', 'uploads', 'backups', 'htaccess', 'configuration'];
     private const FULL_SNAPSHOT_EXCLUDED_ITEMS = ['logs', 'cache'];
 
     private static bool $infrastructureReady = false;
@@ -833,11 +833,15 @@ class BackupService {
             ];
 
             if ($deliveryMode !== 'local_only') {
-                $target = self::getTarget((int) ($job['target_id'] ?? 0), true);
-                if (!$target) {
-                    throw new \RuntimeException('Не найден профиль удалённого хранилища для резервной копии.');
+                try {
+                    $target = self::getTarget((int) ($job['target_id'] ?? 0), true);
+                    if (!$target) {
+                        throw new \RuntimeException('Не найден профиль удалённого хранилища для резервной копии.');
+                    }
+                    $remoteResult = self::uploadSnapshotToTarget($target, $snapshotName, $snapshotDir, $local);
+                } catch (\Throwable $deliveryError) {
+                    $remoteResult = ['success' => false, 'status' => 'failed', 'message' => $deliveryError->getMessage()];
                 }
-                $remoteResult = self::uploadSnapshotToTarget($target, $snapshotName, $snapshotDir, $local);
             }
 
             $status = 'done';
@@ -977,6 +981,7 @@ class BackupService {
         $manifest = [
             'generated_at' => date('c'),
             'snapshot' => $snapshotName,
+            'source_root' => rtrim((string) ENV_SITE_PATH, '/\\'),
             'scope' => (string) ($job['scope'] ?? 'project_data'),
             'delivery_mode' => (string) ($job['delivery_mode'] ?? 'local_only'),
             'db_archive' => $dbArchive !== '' ? basename($dbArchive) : '',
@@ -997,10 +1002,22 @@ class BackupService {
                 'files_archive' => ($filesArchive !== '' && is_file($filesArchive)) ? hash_file('sha256', $filesArchive) : '',
             ],
         ];
-        file_put_contents(
+        foreach (['db_archive' => $dbArchive, 'files_archive' => $filesArchive] as $key => $path) {
+            if ($path !== '' && empty($manifest['checksum'][$key])) {
+                throw new \RuntimeException('Cannot checksum backup file: ' . $key);
+            }
+        }
+        if ($dbArchive === '' && $filesArchive === '') {
+            throw new \RuntimeException('The backup plan did not produce any archives.');
+        }
+        $bytes = file_put_contents(
             $snapshotDir . ENV_DIRSEP . 'manifest.json',
-            json_encode($manifest, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES | JSON_PRETTY_PRINT)
+            json_encode($manifest, JSON_THROW_ON_ERROR | JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES | JSON_PRETTY_PRINT),
+            LOCK_EX
         );
+        if (!$bytes) {
+            throw new \RuntimeException('Cannot write snapshot manifest.');
+        }
 
         return [
             'db_archive' => $dbArchive,
@@ -1012,9 +1029,7 @@ class BackupService {
     private static function uploadSnapshotToTarget(array $target, string $snapshotName, string $snapshotDir, array $local): array {
         $remoteBase = self::normalizeRemotePath((string) ($target['remote_path'] ?? '/')) . '/' . $snapshotName;
         $remoteFiles = [];
-        $filesToUpload = [
-            $snapshotDir . ENV_DIRSEP . 'manifest.json' => $remoteBase . '/manifest.json',
-        ];
+        $filesToUpload = [];
         if (!empty($local['db_archive'])) {
             $filesToUpload[(string) $local['db_archive']] = $remoteBase . '/' . basename((string) $local['db_archive']);
         }
@@ -1022,9 +1037,10 @@ class BackupService {
             $filesToUpload[(string) $local['files_archive']] = $remoteBase . '/' . basename((string) $local['files_archive']);
         }
 
+        $filesToUpload[$snapshotDir . ENV_DIRSEP . 'manifest.json'] = $remoteBase . '/manifest.json';
         foreach ($filesToUpload as $localPath => $remotePath) {
             if ($localPath === '' || !is_file($localPath)) {
-                continue;
+                throw new \RuntimeException('Missing local backup file: ' . basename($localPath));
             }
             if (($target['protocol'] ?? 'sftp') === 'ftp') {
                 self::uploadFileViaFtp($target, $localPath, $remotePath);
@@ -1443,7 +1459,7 @@ class BackupService {
             [
                 'code' => self::DEFAULT_PLAN_CODE,
                 'name' => 'Рекомендуемый локальный backup',
-                'description' => 'База данных и критичные проектные данные: custom/, uploads/, .htaccess, inc/configuration.php.',
+                'description' => 'База данных, custom/, uploads/, backups/, .htaccess и inc/configuration.php.',
                 'db_mode' => 'all',
                 'db_tables' => [],
                 'file_mode' => 'only_selected',
@@ -1547,7 +1563,7 @@ class BackupService {
         $translations = [
             self::DEFAULT_PLAN_CODE => [
                 'name' => self::tr('sys.backup_default_plan_recommended_name', 'Recommended local backup'),
-                'description' => self::tr('sys.backup_default_plan_recommended_description', 'Database and critical project data: custom/, uploads/, .htaccess, inc/configuration.php.'),
+                'description' => self::tr('sys.backup_default_plan_recommended_description', 'Database, custom/, uploads/, backups/, .htaccess and inc/configuration.php.'),
             ],
             'backup-db-only' => [
                 'name' => self::tr('sys.backup_default_plan_db_only_name', 'Database only'),
@@ -1860,7 +1876,16 @@ class BackupService {
                 'path_label' => 'uploads/',
                 'alias' => 'uploads',
                 'type' => 'dir',
-                'description' => 'Загруженные файлы, изображения и временные артефакты проекта.',
+                'description' => 'Загруженные файлы и изображения. Служебные снимки uploads/tmp/backups исключены.',
+            ],
+            'backups' => [
+                'code' => 'backups',
+                'label' => 'backups/',
+                'path' => ENV_SITE_PATH . 'backups',
+                'path_label' => 'backups/',
+                'alias' => 'backups',
+                'type' => 'dir',
+                'description' => 'Каталог backups из поставки проекта.',
             ],
             'logs' => [
                 'code' => 'logs',
@@ -2008,37 +2033,47 @@ class BackupService {
             throw new \RuntimeException('Не удалось создать ZIP-архив резервной копии.');
         }
 
+        // @ee-align 257 | @ee-flow 11>3>8
+        $managedBackups = realpath(self::getBackupDirectory());
         foreach ($items as $item) {
-            $path = (string) ($item['path'] ?? '');
-            $alias = trim((string) ($item['alias'] ?? basename($path)), '/\\');
-            if ($path === '' || $alias === '' || !file_exists($path)) {
-                continue;
+            $path = $item['path'];
+            $alias = str_replace('\\', '/', $item['alias']);
+            if (is_link($path) || !is_readable($path)) {
+                throw new \RuntimeException('Unreadable or linked backup source: ' . $alias);
             }
-
             if (is_file($path)) {
-                $zip->addFile($path, $alias);
+                if (!$zip->addFile($path, $alias)) {
+                    throw new \RuntimeException('Cannot archive: ' . $alias);
+                }
                 continue;
             }
 
-            $iterator = new \RecursiveIteratorIterator(
+            if (!$zip->addEmptyDir($alias)) {
+                throw new \RuntimeException('Cannot archive directory: ' . $alias);
+            }
+            $tree = new \RecursiveCallbackFilterIterator(
                 new \RecursiveDirectoryIterator($path, \FilesystemIterator::SKIP_DOTS),
-                \RecursiveIteratorIterator::SELF_FIRST
+                static function (\SplFileInfo $entry) use ($managedBackups): bool {
+                    if ($entry->isLink()) {
+                        throw new \RuntimeException('Snapshot contains a symbolic link: ' . $entry->getPathname());
+                    }
+                    return $entry->getRealPath() !== $managedBackups;
+                }
             );
-
-            foreach ($iterator as $fileInfo) {
-                /** @var \SplFileInfo $fileInfo */
-                $fullPath = $fileInfo->getPathname();
-                $localName = $alias . ENV_DIRSEP . ltrim(str_replace($path, '', $fullPath), '/\\');
-                if ($fileInfo->isDir()) {
-                    $zip->addEmptyDir(rtrim($localName, '/\\'));
-                } else {
-                    $zip->addFile($fullPath, $localName);
+            foreach (new \RecursiveIteratorIterator($tree, \RecursiveIteratorIterator::SELF_FIRST) as $entry) {
+                $fullPath = $entry->getPathname();
+                $name = $alias . '/' . str_replace(DIRECTORY_SEPARATOR, '/', substr($fullPath, strlen($path) + 1));
+                $added = $entry->isDir() ? $zip->addEmptyDir($name) : ($entry->isFile() && $zip->addFile($fullPath, $name));
+                if (!$added) {
+                    throw new \RuntimeException('Cannot archive: ' . $name);
                 }
             }
         }
-
-        $zip->close();
+        if (!$zip->close()) {
+            throw new \RuntimeException('Cannot finalize project archive.');
+        }
     }
+
 
     private static function removeDirectoryRecursively(string $path): void {
         if (!is_dir($path)) {

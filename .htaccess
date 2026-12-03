@@ -25,6 +25,9 @@ Header set Strict-Transport-Security "max-age=31536000; includeSubDomains"
 RewriteEngine on
 RewriteBase /
 
+# @ee-align 257 | @ee-flow 11>3>8
+RewriteRule ^(uploads/tmp|backups|agent_temp|tests)(/|$) - [F,L,NC]
+
 # Разрешить доступ к /classes/system/js и /classes/system/css
 RewriteCond %{REQUEST_URI} !^/classes/system/js/.*$
 RewriteCond %{REQUEST_URI} !^/classes/system/css/.*$

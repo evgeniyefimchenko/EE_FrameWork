@@ -6,6 +6,7 @@ use classes\plugins\SafeMySQL;
 
 /**
  * Единый контракт публичных URL для страниц и категорий.
+ * @ee-align 257 | @ee-flow 11>3>8
  *
  * Контракт:
  * - категория: /<category-slug>/<child-category-slug>
@@ -25,6 +26,7 @@ final class EntityPublicUrlService {
     private static array $resolvedRouteCache = [];
 
     public static function clearRuntimeCache(): void {
+        StorageCategoryService::clearCache();
         self::$categoryRowCache = [];
         self::$pageRowCache = [];
         self::$categoryPathSegmentsCache = [];
@@ -94,6 +96,9 @@ final class EntityPublicUrlService {
     }
 
     public static function buildCategoryPath(int $categoryId): string {
+        if (StorageCategoryService::contains($categoryId)) {
+            return '';
+        }
         $categoryRow = self::getCategoryRow($categoryId, true);
         if ($categoryRow !== null) {
             $routePath = EntitySlugService::normalizeRoutePath((string) ($categoryRow['route_path'] ?? ''));
@@ -108,7 +113,7 @@ final class EntityPublicUrlService {
 
     public static function buildPagePath(int $pageId): string {
         $pageRow = self::getPageRow($pageId, true);
-        if ($pageRow === null) {
+        if ($pageRow === null || StorageCategoryService::contains((int) $pageRow['category_id'])) {
             return '';
         }
 
@@ -203,7 +208,7 @@ final class EntityPublicUrlService {
         $row = $entityType === 'category'
             ? self::getCategoryRow($resolvedEntityId, true)
             : self::getPageRow($resolvedEntityId, true);
-        if ($row === null) {
+        if ($row === null || StorageCategoryService::contains((int) $row['category_id'])) {
             return null;
         }
 
@@ -251,12 +256,12 @@ final class EntityPublicUrlService {
 
         foreach (self::getLanguageCandidates($preferredLanguageCode) as $languageCode) {
             $pageMatch = self::resolvePagePath($normalizedPath, $languageCode);
-            if ($pageMatch !== null) {
+            if ($pageMatch !== null && !StorageCategoryService::contains((int) $pageMatch['row']['category_id'])) {
                 return self::$resolvedRouteCache[$cacheKey] = $pageMatch;
             }
 
             $categoryMatch = self::resolveCategoryPath($normalizedPath, $languageCode);
-            if ($categoryMatch !== null) {
+            if ($categoryMatch !== null && !StorageCategoryService::contains((int) $categoryMatch['row']['category_id'])) {
                 return self::$resolvedRouteCache[$cacheKey] = $categoryMatch;
             }
         }

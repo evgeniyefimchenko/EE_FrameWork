@@ -1,5 +1,20 @@
 <?php
 
+// @ee-align 257 | @ee-flow 11>3>8
+const EE_MIN_PHP_VERSION = '8.5.0';
+
+if (version_compare(PHP_VERSION, EE_MIN_PHP_VERSION, '<')) {
+    $message = 'EE_FrameWork требует PHP ' . EE_MIN_PHP_VERSION . ' или выше. Текущая версия: ' . PHP_VERSION . PHP_EOL;
+    if (PHP_SAPI === 'cli' || PHP_SAPI === 'phpdbg') {
+        file_put_contents('php://stderr', $message);
+    } else {
+        http_response_code(500);
+        header('Content-Type: text/plain; charset=UTF-8');
+        echo $message;
+    }
+    exit(1);
+}
+
 /**
  * Класс AutoloadManager управляет core автозагрузкой классов и трейтов.
  * Пользовательский слой `custom/` подключается отдельно через bootstrap.

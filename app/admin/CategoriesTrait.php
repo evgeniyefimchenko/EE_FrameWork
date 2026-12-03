@@ -4,11 +4,13 @@
  * Евгений Ефимченко, efimchenko.com
  * Обеспечивает функциональность админ-панели
  * /app/admin/CategoriesTrait.php
+ * @ee-align 257 | @ee-flow 11>3>8
  */
 
 namespace app\admin;
 
 use classes\system\SysClass;
+use classes\system\StorageCategoryService;
 use classes\system\Plugins;
 use classes\helpers\ClassNotifications;
 use classes\system\Constants;
@@ -92,6 +94,9 @@ trait CategoriesTrait {
         $postData = SysClass::ee_cleanArray($_POST);
         $requestedLanguageCode = strtoupper(trim((string) ($_GET['language_code'] ?? '')));
         $translationSourceId = (int) ($_GET['translation_of'] ?? ($postData['translation_source_id'] ?? 0));
+        $storageCategory = $newEntity
+            ? (($postData['preset'] ?? $_GET['preset'] ?? '') === 'storage' || in_array($translationSourceId, StorageCategoryService::rootIds(), true))
+            : in_array($categoryId, StorageCategoryService::rootIds(), true);
         $entityLanguageCode = $categoryId > 0
             ? strtoupper((string) (\classes\plugins\SafeMySQL::gi()->getOne(
                 'SELECT language_code FROM ?n WHERE category_id = ?i LIMIT 1',
@@ -125,7 +130,16 @@ trait CategoriesTrait {
                 $defaultData = array_merge($defaultData, $draftPayload['categoryData']);
             }
         }
+        if ($storageCategory && $newEntity) {
+            $defaultData['title'] = $defaultData['title'] ?: $this->lang['sys.storage_category'];
+            $defaultData['status'] = 'hidden';
+            $defaultData['search_enabled'] = 0;
+            $defaultData['search_scope_mask'] = 0;
+        }
         if (!empty($postData) && isset($postData['title'])) {
+            if ($storageCategory && !$this->requireCsrfRequest(['redirect' => '/admin/categories'])) {
+                return;
+            }
             $wasNewEntity = $newEntity;
             if (!$newEntity) {
                 $postData['category_id'] = $categoryId;
@@ -134,7 +148,9 @@ trait CategoriesTrait {
                 $postData['description'] = \classes\system\FileSystem::extractBase64Images($postData['description']);
             }
             $saveResult = $this->notifyOperationResult(
-                $this->models['m_categories']->updateCategoryData($postData, $languageCode ?: ee_get_default_content_lang_code()),
+                $storageCategory && $newEntity
+                    ? $this->models['m_categories']->createStorageCategory($postData, $languageCode)
+                    : $this->models['m_categories']->updateCategoryData($postData, $languageCode),
                 [
                     'success_message' => $this->lang['sys.saved'] ?? 'Категория сохранена',
                     'default_error_message' => 'Ошибка сохранения категории',
@@ -155,6 +171,10 @@ trait CategoriesTrait {
                 $this->saveFileProperty($postData);
                 if (isset($postData['property_data']) && is_array($postData['property_data']) && !empty($postData['property_data_changed'])) {
                     $this->processPropertyData($postData['property_data'], $languageCode);
+                }
+                if ($storageCategory && $wasNewEntity) {
+                    SysClass::handleRedirect(302, '/admin/category_edit/id/' . $categoryId . '?language_code=' . rawurlencode($languageCode) . '&tabs[]=property_sets-tab');
+                    return;
                 }
                 $this->processPostParams($postData, $wasNewEntity, $categoryId);
                 $newEntity = false;
@@ -193,6 +213,7 @@ trait CategoriesTrait {
             ? $this->buildCategoryTranslationUi((int) $categoryId, $languageCode ?: ee_get_default_content_lang_code(), $contentLanguageCodes)
             : $this->buildCategoryTranslationDraftUi($translationSourceId, $languageCode ?: ee_get_default_content_lang_code(), $contentLanguageCodes);
         $this->view->set('categoryData', $getCategoryData);
+        $this->view->set('storageCategory', $storageCategory);
         $this->view->set('categories_tree', $categories_tree);
         $this->view->set('fullCategoriesTree', $fullCategoriesTree);
         $this->view->set('categoryPages', $categoryPages);

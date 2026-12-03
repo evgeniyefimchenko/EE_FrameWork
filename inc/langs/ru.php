@@ -3,7 +3,11 @@
 /**
  * System words
  */
+// @ee-align 257 | @ee-flow 11>3>8
 $lang = [
+    'sys.create_storage_category' => 'Создать служебное хранилище',
+    'sys.storage_category' => 'Данные сайта',
+    'sys.storage_category_help' => 'Служебное хранилище и его вложенные записи доступны в админке. Публичные маршруты и внутренний поиск для этой ветки отключены.',
     'sys.imports_profiles_list' => 'Профили импорта',
     'sys.imports_management' => 'Управление импортами',
     'sys.imports_new_profile_wp' => 'Создать профиль WordPress',
@@ -709,6 +713,13 @@ $lang['sys.locked_until'] = 'Блокировка до';
 $lang['sys.linked_providers'] = 'Связанные провайдеры';
 $lang['sys.no_linked_providers'] = 'Связанных внешних провайдеров пока нет.';
 $lang['sys.api_key_access'] = 'API-доступ';
+$lang['sys.api_key_scope'] = 'Права ключа';
+$lang['sys.api_key_invalid_parameters'] = 'Выберите права ключа и укажите название длиной до 255 символов.';
+$lang['sys.api_key_scope_schema'] = 'Чтение схемы свойств';
+$lang['sys.api_key_scope_content'] = 'Чтение и изменение контента';
+$lang['sys.api_key_label'] = 'Название ключа';
+$lang['sys.api_key_upgrade_required'] = 'Для выдачи ключа чтения схемы выполните php inc/cli.php ops:upgrade --apply.';
+$lang['sys.api_key_not_active'] = 'Активный ключ с таким ID не найден.';
 $lang['sys.api_key_access_hint'] = 'Сгенерируйте API-ключ для интеграций. Ключ показывается только один раз сразу после генерации.';
 $lang['sys.api_key_status'] = 'Статус ключа';
 $lang['sys.api_key_missing'] = 'Активный API-ключ не создан';
@@ -1059,7 +1070,7 @@ $lang['sys.records_on_page'] = 'Записей на странице';
 $lang['sys.of'] = 'из';
 $lang['sys.search.title'] = 'Поиск';
 $lang['sys.backup_default_plan_recommended_name'] = 'Рекомендуемый локальный backup';
-$lang['sys.backup_default_plan_recommended_description'] = 'База данных и критичные проектные данные: custom/, uploads/, .htaccess, inc/configuration.php.';
+$lang['sys.backup_default_plan_recommended_description'] = 'База данных, custom/, uploads/, backups/, .htaccess и inc/configuration.php.';
 $lang['sys.backup_default_plan_db_only_name'] = 'Только база данных';
 $lang['sys.backup_default_plan_db_only_description'] = 'Полный дамп БД без файловой части.';
 $lang['sys.backup_default_plan_full_snapshot_name'] = 'Полный snapshot без cache/logs';

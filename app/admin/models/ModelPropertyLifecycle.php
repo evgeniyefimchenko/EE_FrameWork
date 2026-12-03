@@ -7,6 +7,7 @@ use classes\system\Logger;
 use classes\system\PropertyFieldContract;
 use classes\system\SysClass;
 
+// @ee-align 257 | @ee-flow 11>3>8 | @ee-intent preserve property values while their assignments remain valid
 class ModelPropertyLifecycle {
 
     private bool $infrastructureReady = false;
@@ -870,7 +871,8 @@ class ModelPropertyLifecycle {
             return $result;
         }
 
-        $currentProperty = $objectModelProperties->getPropertyData($propertyId);
+        $languageCode = (string) ($afterPropertyData['language_code'] ?? $beforePropertyData['language_code'] ?? ENV_DEF_LANG);
+        $currentProperty = $objectModelProperties->getPropertyData($propertyId, $languageCode);
         if (!$currentProperty) {
             $result['errors'][] = 'property_not_found';
             return $result;
@@ -966,7 +968,8 @@ class ModelPropertyLifecycle {
 
         $syncResult = $this->syncPropertyEntityAssignments(
             $propertyId,
-            (string) ($afterPropertyData['entity_type'] ?? $currentProperty['entity_type'] ?? 'all'),
+            (string) $currentProperty['entity_type'],
+            $languageCode,
             $afterDefaultRuntimeValues,
             $objectModelProperties,
             $objectModelCategoriesTypes,
@@ -1077,6 +1080,7 @@ class ModelPropertyLifecycle {
     private function syncPropertyEntityAssignments(
         int $propertyId,
         string $propertyEntityType,
+        string $languageCode,
         array $defaultValuesPrepared,
         $objectModelProperties,
         $objectModelCategoriesTypes,
@@ -1096,13 +1100,13 @@ class ModelPropertyLifecycle {
         $setIds = array_values(array_unique(array_filter(array_map('intval', $setIds), static fn(int $id): bool => $id > 0)));
 
         $allowedEntityTypes = $propertyEntityType === 'all'
-            ? ['category', 'page']
+            ? ['category', 'page', 'user']
             : [$propertyEntityType];
 
         $requiredSetsByCategory = [];
         $requiredSetsByPage = [];
-        if (!empty($setIds)) {
-            $entitySetRows = $objectModelCategoriesTypes->getCategorySetPageData($setIds);
+        if (!empty($setIds) && $propertyEntityType !== 'user') {
+            $entitySetRows = $objectModelCategoriesTypes->getCategorySetPageData($setIds, $languageCode);
             foreach ($entitySetRows as $entitySetRow) {
                 $setId = (int) ($entitySetRow['set_id'] ?? 0);
                 if ($setId <= 0 || !in_array($setId, $setIds, true)) {
@@ -1128,12 +1132,17 @@ class ModelPropertyLifecycle {
         }
 
         $valueRows = SafeMySQL::gi()->getAll(
-            'SELECT value_id, entity_id, entity_type, set_id FROM ?n WHERE property_id = ?i',
+            "SELECT value_id, entity_id, entity_type, set_id FROM ?n
+             WHERE property_id = ?i
+               AND (language_code = ?s OR entity_type = 'user' OR entity_type NOT IN (?a))",
             Constants::PROPERTY_VALUES_TABLE,
-            $propertyId
+            $propertyId,
+            $languageCode,
+            $allowedEntityTypes
         );
         $existingMap = [];
         $valueIdsToDelete = [];
+        $checkRoleAssignments = false;
 
         foreach ($valueRows as $valueRow) {
             $entityType = (string) ($valueRow['entity_type'] ?? '');
@@ -1141,6 +1150,11 @@ class ModelPropertyLifecycle {
             $setId = (int) ($valueRow['set_id'] ?? 0);
             $valueId = (int) ($valueRow['value_id'] ?? 0);
             if ($valueId <= 0 || $entityId <= 0 || $setId <= 0) {
+                continue;
+            }
+
+            if ($entityType === 'user' && in_array('user', $allowedEntityTypes, true)) {
+                $checkRoleAssignments = true;
                 continue;
             }
 
@@ -1156,6 +1170,9 @@ class ModelPropertyLifecycle {
             $existingMap[$entityType][$entityId][$setId] = true;
         }
 
+        if ($checkRoleAssignments) {
+            $result['deleted_values'] += $this->pruneUnassignedUserPropertyValues($propertyId);
+        }
         if (!empty($valueIdsToDelete)) {
             $objectModelProperties->deletePropertyValues($valueIdsToDelete);
             $result['deleted_values'] += count($valueIdsToDelete);
@@ -1174,7 +1191,7 @@ class ModelPropertyLifecycle {
                         'set_id' => (int) $setId,
                         'fields' => $defaultValuesPrepared,
                     ];
-                    $saveResult = $objectModelProperties->updatePropertiesValueEntities($fields);
+                    $saveResult = $objectModelProperties->updatePropertiesValueEntities($fields, $languageCode);
                     if ($saveResult->isSuccess()) {
                         $existingMap['category'][$categoryId][$setId] = true;
                         $result['inserted_values']++;
@@ -1196,7 +1213,7 @@ class ModelPropertyLifecycle {
                         'set_id' => (int) $setId,
                         'fields' => $defaultValuesPrepared,
                     ];
-                    $saveResult = $objectModelProperties->updatePropertiesValueEntities($fields);
+                    $saveResult = $objectModelProperties->updatePropertiesValueEntities($fields, $languageCode);
                     if ($saveResult->isSuccess()) {
                         $existingMap['page'][$pageId][$setId] = true;
                         $result['inserted_values']++;
@@ -1206,6 +1223,25 @@ class ModelPropertyLifecycle {
         }
 
         return $result;
+    }
+
+    private function pruneUnassignedUserPropertyValues(int $propertyId): int {
+        // User defaults are initialized when opening the profile. Reconcile only stored values.
+        $db = SafeMySQL::gi();
+        $db->query(
+            "DELETE v FROM ?n AS v
+             LEFT JOIN ?n AS u ON u.user_id = v.entity_id
+             LEFT JOIN ?n AS rs ON rs.role_id = u.user_role AND rs.set_id = v.set_id
+             LEFT JOIN ?n AS sp ON sp.set_id = v.set_id AND sp.property_id = v.property_id
+             WHERE v.property_id = ?i AND v.entity_type = 'user'
+               AND (rs.set_id IS NULL OR sp.property_id IS NULL)",
+            Constants::PROPERTY_VALUES_TABLE,
+            Constants::USERS_TABLE,
+            Constants::USER_ROLE_TO_PROPERTY_SET_TABLE,
+            Constants::PROPERTY_SET_TO_PROPERTIES_TABLE,
+            $propertyId
+        );
+        return $db->affectedRows();
     }
 
     private function convertDefaultItemsToRuntime(array $defaultValues): array {

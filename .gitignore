@@ -1,4 +1,3 @@
-```
 # Logs and temp files
 *.log
 *.tmp
@@ -66,4 +65,14 @@ htmlcov/
 *.tar.bz2
 *.tar.xz
 *.tar.zst
-```
+
+# @ee-align 257 | @ee-flow 11>3>8
+# Distribution includes the site configuration, uploads and backups.
+!/inc/configuration.php
+!/uploads/
+!/uploads/**
+!/backups/
+!/backups/**
+
+# Local workspace rules in agent_temp/AGENTS.md
+/agent_temp/

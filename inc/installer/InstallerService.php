@@ -1,5 +1,8 @@
 <?php
 
+// @ee-align 257 | @ee-flow 11>3>8
+require_once dirname(__DIR__) . '/startup.php';
+
 class EEInstallException extends RuntimeException {
 }
 
@@ -292,9 +295,6 @@ class EEInstallerService {
     }
 
     private function assertEnvironment(): void {
-        if (version_compare(PHP_VERSION, '8.0.0', '<')) {
-            throw new EEInstallException('Нужен PHP 8.0 или выше. Сейчас: ' . PHP_VERSION);
-        }
         foreach (['mysqli', 'json', 'mbstring'] as $extension) {
             if (!extension_loaded($extension)) {
                 throw new EEInstallException('Не установлено PHP-расширение: ' . $extension);
@@ -438,15 +438,7 @@ class EEInstallerService {
             require_once $modelFile;
         }
         if (!class_exists('ModelSystems', false)) {
-            return [
-                'install' => [
-                    'database_connected' => true,
-                    'core_tables_ok' => true,
-                    'auth_tables_ok' => true,
-                    'cron_tables_ok' => true,
-                ],
-                'alerts_summary' => ['critical' => 0],
-            ];
+            throw new EEInstallException('Модель проверки состояния системы отсутствует.');
         }
 
         $model = new \ModelSystems();
@@ -455,11 +447,9 @@ class EEInstallerService {
     }
 
     private function assertHealthIsUsable(array $health): void {
-        $install = is_array($health['install'] ?? null) ? $health['install'] : [];
-        foreach (['database_connected', 'core_tables_ok', 'auth_tables_ok', 'cron_tables_ok'] as $key) {
-            if (empty($install[$key])) {
-                throw new EEInstallException('Health-check не пройден: ' . $key);
-            }
+        $failure = \classes\system\HealthStatus::failure($health);
+        if ($failure !== null) {
+            throw new EEInstallException('Health-check не пройден: ' . $failure);
         }
     }
 
@@ -589,7 +579,7 @@ class EEInstallerService {
         $lines[] = ' */';
         $lines[] = '';
         $lines[] = 'return [';
-        $lines[] = "    'ENV_VERSION_CORE' => " . $this->exportValue($config['ENV_VERSION_CORE'] ?? '5.5.0') . ',';
+        $lines[] = "    'ENV_VERSION_CORE' => " . $this->exportValue(require dirname(__DIR__) . '/version.php') . ',';
         $lines[] = "    'ENV_DEBUG' => " . $this->exportValue((bool) ($config['ENV_DEBUG'] ?? false)) . ',';
         $lines[] = '';
 

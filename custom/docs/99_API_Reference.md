@@ -1,5 +1,7 @@
 # API Reference
 
+<!-- @ee-align 257 | @ee-flow 11>3>8 | @ee-intent keep integration contracts current -->
+
 Этот раздел — справочный снимок developer-facing API EE_FrameWork. Он не заменяет чтение исходников, но помогает быстро вспомнить ключевые сигнатуры.
 
 ## Bootstrap
@@ -429,9 +431,13 @@ Redirect и штатный error flow.
 
 Создаёт таблицу API-ключей пользователей.
 
-### `ApiKeyService::generateForUser(int $userId, string $label = 'Default API key'): array`
+### `ApiKeyService::generateForUser(int $userId, string $label = 'Default API key', string $scope = ApiKeyService::CONTENT_WRITE): array`
 
-Выдаёт новый raw API key, отзывает прежние active-ключи пользователя и сохраняет hash.
+Выдаёт отдельный ключ с правами `content:write` или `schema:read` и сохраняет его хеш. Другие ключи продолжают работать.
+
+### `ApiKeyService::revokeForUser(int $userId, int $apiKeyId): bool`
+
+Отзывает активный ключ по ID и владельцу. Возвращает `true`, если запись изменилась.
 
 ### `ApiKeyService::resolveActiveKey(string $rawKey): ?array`
 

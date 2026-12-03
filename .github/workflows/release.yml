@@ -1,0 +1,70 @@
+# @ee-align 257 | @ee-flow 11>3>8
+name: Framework release checks
+on: [push, pull_request, workflow_dispatch]
+permissions:
+  contents: read
+jobs:
+  release:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    services:
+      mariadb:
+        image: mariadb:11.8
+        env:
+          MARIADB_ROOT_PASSWORD: disposable-ci-root
+          MARIADB_ROOT_HOST: '%'
+        ports:
+          - 127.0.0.1:3306:3306
+        options: >-
+          --health-cmd="healthcheck.sh --connect --innodb_initialized"
+          --health-interval=5s --health-timeout=5s --health-retries=20
+    env:
+      EE_DB_HOST: 127.0.0.1
+      EE_DB_USER: ee_release
+      EE_DB_PASSWORD: ephemeral-integration-test
+      EE_DB_A: ee_release_a
+      EE_DB_B: ee_release_b
+      EE_DB_C: ee_release_c
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: shivammathur/setup-php@v2
+        with:
+          php-version: '8.5'
+          extensions: mysqli, mbstring, curl, zip, dom, gd
+          coverage: none
+      - name: Prepare disposable databases and installs
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq mariadb-client jq unzip
+          MYSQL_PWD=disposable-ci-root mariadb -h "$EE_DB_HOST" -u root <<'SQL'
+          CREATE USER 'ee_release'@'%' IDENTIFIED BY 'ephemeral-integration-test';
+          CREATE DATABASE ee_release_a CHARACTER SET utf8mb4;
+          CREATE DATABASE ee_release_b CHARACTER SET utf8mb4;
+          CREATE DATABASE ee_release_c CHARACTER SET utf8mb4;
+          GRANT ALL ON ee_release_a.* TO 'ee_release'@'%';
+          GRANT ALL ON ee_release_b.* TO 'ee_release'@'%';
+          GRANT ALL ON ee_release_c.* TO 'ee_release'@'%';
+          SQL
+          work=$(mktemp -d)
+          echo "EE_RELEASE_ROOT=$work" >>"$GITHUB_ENV"
+          mkdir "$work/source" "$work/target" "$work/recovered"
+          test_paths=(. ':(exclude)inc/configuration.php' ':(exclude)uploads/**' ':(exclude)backups/**')
+          git archive e7a2a423fc7430f67e2612b27a1d937a4901ed54 -- "${test_paths[@]}" | tar -x -C "$work/source"
+          git archive --format=tar.gz -o "$work/current.tgz" HEAD -- "${test_paths[@]}"
+          tar -xzf "$work/current.tgz" -C "$work/target"
+          for pair in "source:$EE_DB_A" "target:$EE_DB_B"; do
+            dir=${pair%:*}
+            database=${pair#*:}
+            php "$work/$dir/inc/cli.php" install:run --site-host=properties.test --canonical-scheme=http \
+              --site-author=Test --site-email=admin@properties.test --admin-email=admin@properties.test \
+              --db-host="$EE_DB_HOST" --db-name="$database" --db-user="$EE_DB_USER" --db-pass="$EE_DB_PASSWORD" \
+              --proto-language=RU --content-langs=RU,EN --json >"$work/$dir-install.json"
+          done
+      - name: Verify upgrade, field writes, HTTP authorization, model transfer and restore
+        run: bash tests/release.sh "$EE_RELEASE_ROOT" "$EE_RELEASE_ROOT/current.tgz"

@@ -8,9 +8,11 @@ use classes\system\SysClass;
 use classes\system\Hook;
 use classes\system\Logger;
 use classes\system\OperationResult;
+use classes\system\StorageCategoryService;
 
 /**
  * Модель работы с категориями
+ * @ee-align 257 | @ee-flow 11>3>8
  */
 class ModelCategories {
 
@@ -320,8 +322,44 @@ class ModelCategories {
      * @return OperationResult
      */
     public function updateCategoryData(array $categoryData = [], string $languageCode = ENV_DEF_LANG): OperationResult {
+        return $this->saveCategoryData($categoryData, $languageCode, false);
+    }
+
+    public function createStorageCategory(array $data, string $languageCode): OperationResult {
+        unset($data['category_id']);
+        $db = SafeMySQL::gi();
+        $nested = (bool) $db->getOne('SELECT @@session.in_transaction');
+        $savepoint = uniqid('ee_storage_');
+        if ($nested) {
+            $db->query('SAVEPOINT ?n', $savepoint);
+        } else {
+            $db->query('START TRANSACTION');
+        }
+        try {
+            $result = $this->saveCategoryData($data, $languageCode, true);
+        } finally {
+            $success = isset($result) && $result->isSuccess();
+            if ($nested) {
+                if (!$success) {
+                    $db->query('ROLLBACK TO SAVEPOINT ?n', $savepoint);
+                }
+                $db->query('RELEASE SAVEPOINT ?n', $savepoint);
+            } else {
+                $db->query($success ? 'COMMIT' : 'ROLLBACK');
+            }
+            StorageCategoryService::clearCache();
+        }
+        return $result;
+    }
+
+    private function saveCategoryData(array $categoryData, string $languageCode, bool $createStorage): OperationResult {
         try {
             $db = $this->db ?? SafeMySQL::gi(); // Используем $this->db если есть, иначе gi()
+            if ($createStorage || (!empty($categoryData['category_id']) && in_array((int) $categoryData['category_id'], StorageCategoryService::rootIds(), true))) {
+                $categoryData['status'] = 'hidden';
+                $categoryData['search_enabled'] = 0;
+                $categoryData['search_scope_mask'] = 0;
+            }
             $urlPolicyId = (int) ($categoryData['url_policy_id'] ?? 0);
             $hasSearchControls = array_key_exists('search_enabled', $categoryData)
                 || array_key_exists('search_scope_mask', $categoryData)
@@ -475,6 +513,9 @@ class ModelCategories {
                     Logger::error('category_sql_error', 'Не удалось получить ID после создания категории', $categoryData, ['initiator' => __FUNCTION__]);
                     return OperationResult::failure('Не удалось получить ID после создания категории', 'sql_error', $categoryData);
                 }
+                if ($createStorage) {
+                    StorageCategoryService::mark((int) $categoryId);
+                }
             }
             $categoryData['category_id'] = $categoryId;
             if ($method == 'insert') {
@@ -485,6 +526,7 @@ class ModelCategories {
                     throw new \Exception('Не удалось получить модель m_properties для создания свойств');
                 }
             }
+            StorageCategoryService::clearCache();
             EntityTranslationService::ensureEntity('category', (int) $categoryId);
             Hook::run('afterUpdateCategoryData', $categoryId, $categoryData, $method);
             return OperationResult::success($categoryId, '', $method === 'insert' ? 'created' : 'updated');
@@ -542,6 +584,7 @@ class ModelCategories {
             $sql_delete_category = "DELETE FROM ?n WHERE category_id = ?i";
             $result = SafeMySQL::gi()->query($sql_delete_category, Constants::CATEGORIES_TABLE, $categoryId);
             if ($result && SafeMySQL::gi()->affectedRows() > 0) {
+                StorageCategoryService::forget($categoryId);
                 EntityTranslationService::removeEntityTranslation('category', (int) $categoryId);
                 Hook::run('afterDeleteCategory', $categoryId, $categoryData, 'delete');
                 SafeMySQL::gi()->query("COMMIT");
@@ -583,6 +626,12 @@ class ModelCategories {
             ), static fn(int $id): bool => $id > 0)));
             if ($branchCategoryIds === []) {
                 $branchCategoryIds = [$categoryId];
+            }
+            if ($searchEnabled) {
+                $branchCategoryIds = array_values(array_filter($branchCategoryIds, static fn(int $id): bool => !StorageCategoryService::contains($id)));
+                if ($branchCategoryIds === []) {
+                    return OperationResult::validation('Поиск отключён для служебного хранилища', ['category_id' => $categoryId]);
+                }
             }
 
             SafeMySQL::gi()->query(

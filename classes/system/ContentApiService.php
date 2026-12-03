@@ -4,6 +4,7 @@ namespace classes\system;
 
 use classes\plugins\SafeMySQL;
 
+// @ee-align 257 | @ee-flow 11>3>8 | @ee-intent read assigned schema and preserve value ownership
 final class ContentApiService {
 
     private object $modelPages;
@@ -41,127 +42,186 @@ final class ContentApiService {
         return OperationResult::success($this->buildEntityPayload($entityType, $entityData, $languageCode));
     }
 
-    public function createEntity(string $entityType, array $payload): OperationResult {
+    public function getEntitySchema(string $entityType, int $contextId, string $languageCode = ''): OperationResult {
         $entityType = $this->normalizeEntityType($entityType);
         if ($entityType === '') {
             return OperationResult::validation('Unsupported entity type.');
         }
 
-        $languageCode = $this->normalizeLanguageCode((string) ($payload['language_code'] ?? ''));
-        $propertiesPayload = $this->extractPropertiesPayload($payload);
-        $entityPayload = $this->sanitizeEntityPayload($entityType, $payload, $languageCode);
-
-        $result = $entityType === 'page'
-            ? $this->modelPages->updatePageData($entityPayload, $languageCode)
-            : $this->modelCategories->updateCategoryData($entityPayload, $languageCode);
-
-        if (!($result instanceof OperationResult) || $result->isFailure()) {
-            return OperationResult::fromLegacy($result, [
-                'false_message' => 'Failed to create entity.',
-                'failure_code' => 'entity_create_failed',
-            ]);
+        $contextKey = $entityType === 'page' ? 'category_id' : 'type_id';
+        if ($contextId <= 0) {
+            return OperationResult::validation('A positive ' . $contextKey . ' is required.', ['field' => $contextKey]);
+        }
+        $languageCode = $this->normalizeLanguageCode($languageCode);
+        $context = [$contextKey => $contextId];
+        $typeId = $this->resolveTypeId($entityType, $context, $languageCode);
+        if ($typeId <= 0 || !$this->modelCategoriesTypes->getCategoriesTypeData($typeId, $languageCode)) {
+            return OperationResult::failure('Schema context not found for this language.', 'schema_context_not_found', $context + ['language_code' => $languageCode]);
         }
 
-        $entityId = $result->getId();
-        if ($entityId <= 0) {
-            return OperationResult::failure('Created entity ID is missing.', 'entity_create_missing_id');
-        }
+        $required = [$contextKey, 'title'];
+        return OperationResult::success([
+            'entity_type' => $entityType,
+            'language_code' => $languageCode,
+            'context' => $context + ['type_id' => $typeId],
+            'entity_fields' => [
+                'required' => $required,
+                'optional' => array_values(array_diff($this->writableFields($entityType), $required)),
+            ],
+            'entity_defaults' => $context + ['title' => '', 'status' => 'active', 'search_enabled' => 1, 'search_scope_mask' => Constants::SEARCH_SCOPE_ALL],
+            'properties' => $this->buildPropertiesPayload($entityType, $typeId, $languageCode),
+        ]);
+    }
 
-        $savedEntity = $this->loadEntityRow($entityType, $entityId, $languageCode);
-        if (!is_array($savedEntity)) {
-            return OperationResult::failure('Created entity cannot be reloaded.', 'entity_create_reload_failed');
-        }
-
-        $propertyResult = $this->applyPropertiesPayload($entityType, $entityId, $savedEntity, $propertiesPayload, $languageCode);
-        if ($propertyResult->isFailure()) {
-            return $propertyResult;
-        }
-
-        return $this->getEntity($entityType, $entityId, $languageCode);
+    public function createEntity(string $entityType, array $payload): OperationResult {
+        return $this->saveEntity($entityType, null, $payload);
     }
 
     public function updateEntity(string $entityType, int $entityId, array $payload): OperationResult {
+        if ($entityId <= 0) {
+            return OperationResult::validation('Invalid entity ID.');
+        }
+        return $this->saveEntity($entityType, $entityId, $payload);
+    }
+
+    private function saveEntity(string $entityType, ?int $entityId, array $payload): OperationResult {
         $entityType = $this->normalizeEntityType($entityType);
         if ($entityType === '') {
             return OperationResult::validation('Unsupported entity type.');
         }
-        if ($entityId <= 0) {
-            return OperationResult::validation('Invalid entity ID.');
+
+        $db = SafeMySQL::gi();
+        $nested = (bool) $db->getOne('SELECT @@session.in_transaction');
+        $savepoint = uniqid('ee_content_');
+        if ($nested) {
+            $db->query('SAVEPOINT ?n', $savepoint);
+        } else {
+            $db->query('START TRANSACTION');
+        }
+        $finished = false;
+        try {
+            $result = $this->writeEntity($entityType, $entityId, $payload);
+            if ($result->isSuccess()) {
+                if ($nested) {
+                    $db->query('RELEASE SAVEPOINT ?n', $savepoint);
+                } else {
+                    $db->query('COMMIT');
+                }
+                $finished = true;
+            }
+            return $result;
+        } catch (\Throwable $e) {
+            Logger::error('content_api', 'Entity write failed.', ['entity_type' => $entityType, 'entity_id' => $entityId, 'exception' => $e]);
+            return OperationResult::failure('Failed to save entity.', 'entity_save_failed');
+        } finally {
+            if (!$finished) {
+                if ($nested) {
+                    $db->query('ROLLBACK TO SAVEPOINT ?n', $savepoint);
+                    $db->query('RELEASE SAVEPOINT ?n', $savepoint);
+                } else {
+                    $db->query('ROLLBACK');
+                }
+            }
+        }
+    }
+
+    private function writeEntity(string $entityType, ?int $entityId, array $payload): OperationResult {
+        $entityPayload = $this->unwrapEntityPayload($payload, $entityType);
+        $languageCode = $this->normalizeLanguageCode((string) ($payload['language_code'] ?? $entityPayload['language_code'] ?? ''));
+        $properties = $payload['properties'] ?? $entityPayload['properties'] ?? [];
+        if (!is_array($properties) || !array_is_list($properties)) {
+            return OperationResult::validation('Properties must be a list.');
+        }
+        $entityPayload = SafeMySQL::gi()->filterArray($entityPayload, $this->writableFields($entityType));
+        $writeCore = $entityId === null || $entityPayload !== [];
+        $descriptionSupplied = isset($entityPayload['description']) && is_string($entityPayload['description']);
+        $idKey = $entityType === 'page' ? 'page_id' : 'category_id';
+        if ($entityId !== null) {
+            $table = $entityType === 'page' ? Constants::PAGES_TABLE : Constants::CATEGORIES_TABLE;
+            $current = SafeMySQL::gi()->getRow(
+                'SELECT * FROM ?n WHERE ?n = ?i AND language_code = ?s FOR UPDATE',
+                $table, $idKey, $entityId, $languageCode
+            );
+            if (!$current) {
+                return OperationResult::failure('Entity not found.', 'entity_not_found', ['entity_type' => $entityType, 'entity_id' => $entityId, 'language_code' => $languageCode]);
+            }
+            $entityPayload = $writeCore ? $this->mergeFieldsForUpdate($entityType, $entityPayload, $current) : $current;
+            $entityPayload[$idKey] = $entityId;
+        }
+        if ($writeCore && $entityType === 'page' && !empty($entityPayload['parent_page_id'])) {
+            $parent = SafeMySQL::gi()->getRow('SELECT category_id, language_code FROM ?n WHERE page_id = ?i', Constants::PAGES_TABLE, (int) $entityPayload['parent_page_id']);
+            if (!$parent) {
+                return OperationResult::validation('Parent page not found.', ['parent_page_id' => $entityPayload['parent_page_id']]);
+            }
+            $entityPayload['category_id'] = (int) $parent['category_id'];
+            $languageCode = (string) $parent['language_code'];
+        }
+        $entityPayload['language_code'] = $languageCode;
+        $writes = [];
+        if ($properties !== [] || $entityId === null) {
+            $typeId = $this->resolveTypeId($entityType, $entityPayload, $languageCode);
+            $definitions = $this->buildPropertiesPayload($entityType, $typeId, $languageCode);
+            $prepared = $this->preparePropertyWrites($properties, $definitions, $entityId === null);
+            if ($prepared->isFailure()) {
+                return $prepared;
+            }
+            $writes = $prepared->getData();
         }
 
-        $languageCode = $this->normalizeLanguageCode((string) ($payload['language_code'] ?? ''));
-        $currentEntity = $this->loadEntityRow($entityType, $entityId, $languageCode);
-        if (!is_array($currentEntity)) {
-            return OperationResult::failure('Entity not found.', 'entity_not_found', [
-                'entity_type' => $entityType,
-                'entity_id' => $entityId,
-                'language_code' => $languageCode,
-            ]);
+        $savedId = $entityId;
+        if ($writeCore) {
+            if ($descriptionSupplied) {
+                $entityPayload['description'] = FileSystem::extractBase64Images($entityPayload['description']);
+            }
+            $result = $entityType === 'page'
+                ? $this->modelPages->updatePageData($entityPayload, $languageCode)
+                : $this->modelCategories->updateCategoryData($entityPayload, $languageCode);
+            if ($result->isFailure()) {
+                return $result;
+            }
+            $savedId = $result->getId();
+            if ($savedId <= 0) {
+                return OperationResult::failure('Saved entity ID is missing.', 'entity_save_missing_id');
+            }
         }
-
-        $languageCode = $this->normalizeLanguageCode((string) ($currentEntity['language_code'] ?? $languageCode));
-        $propertiesPayload = $this->extractPropertiesPayload($payload);
-        $entityPayload = $this->sanitizeEntityPayload($entityType, $payload, $languageCode);
-        $entityPayload[$entityType === 'page' ? 'page_id' : 'category_id'] = $entityId;
-        $entityPayload = $this->mergeMissingRequiredFieldsForUpdate($entityType, $entityPayload, $currentEntity);
-
-        $result = $entityType === 'page'
-            ? $this->modelPages->updatePageData($entityPayload, $languageCode)
-            : $this->modelCategories->updateCategoryData($entityPayload, $languageCode);
-
-        if (!($result instanceof OperationResult) || $result->isFailure()) {
-            return OperationResult::fromLegacy($result, [
-                'false_message' => 'Failed to update entity.',
-                'failure_code' => 'entity_update_failed',
-            ]);
+        foreach ($writes as $write) {
+            $result = $this->modelProperties->updatePropertiesValueEntities($write + ['entity_id' => $savedId, 'entity_type' => $entityType], $languageCode);
+            if ($result->isFailure()) {
+                return $result;
+            }
         }
-
-        $savedEntity = $this->loadEntityRow($entityType, $entityId, $languageCode);
-        if (!is_array($savedEntity)) {
-            return OperationResult::failure('Updated entity cannot be reloaded.', 'entity_update_reload_failed');
-        }
-
-        $propertyResult = $this->applyPropertiesPayload($entityType, $entityId, $savedEntity, $propertiesPayload, $languageCode);
-        if ($propertyResult->isFailure()) {
-            return $propertyResult;
-        }
-
-        return $this->getEntity($entityType, $entityId, $languageCode);
+        return $this->getEntity($entityType, $savedId, $languageCode);
     }
 
     private function buildEntityPayload(string $entityType, array $entityData, string $languageCode): array {
-        $payload = [
+        $idKey = $entityType === 'page' ? 'page_id' : 'category_id';
+        $typeId = $this->resolveTypeId($entityType, $entityData, $languageCode);
+        return [
             'entity_type' => $entityType,
             'language_code' => $languageCode,
             'entity' => $entityData,
-            'properties' => $this->buildPropertiesPayload($entityType, $entityData, $languageCode),
+            'properties' => $this->buildPropertiesPayload($entityType, $typeId, $languageCode, (int) $entityData[$idKey]),
         ];
-
-        return $payload;
     }
 
-    private function buildPropertiesPayload(string $entityType, array $entityData, string $languageCode): array {
-        $setIds = $this->resolveEntitySetIds($entityType, $entityData, $languageCode);
-        $entityId = (int) ($entityData[$entityType === 'page' ? 'page_id' : 'category_id'] ?? 0);
-        if ($entityId <= 0 || $setIds === []) {
-            return [];
-        }
-
+    private function buildPropertiesPayload(string $entityType, int $typeId, string $languageCode, int $entityId = 0): array {
+        $setIds = $typeId > 0 ? $this->modelCategoriesTypes->getCategoriesTypeSetsData($typeId) : [];
         $properties = [];
         foreach ($setIds as $setId) {
             $setData = $this->modelProperties->getPropertySetData((int) $setId, $languageCode);
-            if (!is_array($setData) || empty($setData['properties']) || !is_array($setData['properties'])) {
-                continue;
-            }
-            foreach ($setData['properties'] as $propertyId => $propertyRow) {
-                if (($propertyRow['property_entity_type'] ?? '') !== $entityType && ($propertyRow['property_entity_type'] ?? '') !== 'all') {
+            foreach (($setData['properties'] ?? []) as $propertyId => $propertyRow) {
+                if (!in_array($propertyRow['property_entity_type'] ?? '', [$entityType, 'all'], true)) {
                     continue;
                 }
-
-                $valueRow = $this->modelProperties->getPropertyValuesForEntity($entityId, $entityType, (int) $propertyId, (int) $setId, $languageCode);
-                $fields = is_array($valueRow['fields'] ?? null)
-                    ? $valueRow['fields']
-                    : $this->buildDefaultFields($propertyRow);
+                $valueRow = $entityId > 0
+                    ? $this->modelProperties->getPropertyValuesForEntity($entityId, $entityType, (int) $propertyId, (int) $setId, $languageCode)
+                    : [];
+                $fields = PropertyFieldContract::buildRuntimeFields(
+                    $propertyRow['default_values'] ?? [],
+                    $valueRow['fields'] ?? [],
+                    $propertyRow['type_fields'] ?? [],
+                    $propertyRow
+                );
 
                 $properties[] = [
                     'property_id' => (int) $propertyId,
@@ -177,121 +237,86 @@ final class ContentApiService {
                 ];
             }
         }
-
-        usort($properties, static function (array $left, array $right): int {
-            $leftSet = (int) ($left['set_id'] ?? 0);
-            $rightSet = (int) ($right['set_id'] ?? 0);
-            if ($leftSet !== $rightSet) {
-                return $leftSet <=> $rightSet;
-            }
-
-            return ((int) ($left['property_id'] ?? 0)) <=> ((int) ($right['property_id'] ?? 0));
-        });
-
+        usort($properties, static fn(array $left, array $right): int =>
+            ($left['set_id'] <=> $right['set_id']) ?: ($left['property_id'] <=> $right['property_id'])
+        );
         return $properties;
     }
 
-    private function applyPropertiesPayload(string $entityType, int $entityId, array $entityData, array $propertiesPayload, string $languageCode): OperationResult {
-        if ($propertiesPayload === []) {
-            return OperationResult::success([], '', 'noop');
+    private function preparePropertyWrites(array $properties, array $definitions, bool $creating): OperationResult {
+        $lookup = [];
+        foreach ($definitions as $row) {
+            $lookup['id:' . $row['property_id']][] = $row;
+            $lookup['name:' . mb_strtolower($row['name'])][] = $row;
         }
 
-        $definitions = $this->buildPropertyDefinitionMap($entityType, $entityData, $languageCode);
-        foreach ($propertiesPayload as $index => $propertyPayload) {
-            if (!is_array($propertyPayload)) {
+        $writes = [];
+        $seen = [];
+        foreach ($properties as $index => $item) {
+            if (!is_array($item)) {
                 return OperationResult::validation('Invalid property payload item.', ['index' => $index]);
             }
-
-            $definition = $this->resolvePropertyDefinition($definitions, $propertyPayload);
-            if (!is_array($definition)) {
-                return OperationResult::validation('Property definition is not assigned to the entity.', [
-                    'index' => $index,
-                    'property_id' => (int) ($propertyPayload['property_id'] ?? 0),
-                    'name' => (string) ($propertyPayload['name'] ?? ''),
-                ]);
+            if (isset($item['property_id']) && filter_var($item['property_id'], FILTER_VALIDATE_INT, ['options' => ['min_range' => 1]]) === false) {
+                return OperationResult::validation('property_id must be a positive integer.', ['index' => $index]);
             }
-
-            $fields = $propertyPayload['fields'] ?? ($propertyPayload['property_values'] ?? null);
+            if (isset($item['name']) && !is_string($item['name'])) {
+                return OperationResult::validation('Property name must be a string.', ['index' => $index]);
+            }
+            $propertyId = (int) ($item['property_id'] ?? 0);
+            $name = trim($item['name'] ?? '');
+            $key = $propertyId > 0 ? 'id:' . $propertyId : 'name:' . mb_strtolower($name);
+            $matches = $lookup[$key] ?? [];
+            if (array_key_exists('set_id', $item)) {
+                $setId = filter_var($item['set_id'], FILTER_VALIDATE_INT, ['options' => ['min_range' => 1]]);
+                $matches = array_values(array_filter($matches, static fn(array $row): bool => $row['set_id'] === $setId));
+            }
+            $context = ['index' => $index, 'property_id' => $propertyId, 'name' => $name, 'set_id' => $item['set_id'] ?? null];
+            if (!$matches) {
+                return OperationResult::validation('Property definition is not assigned to the entity in this context.', $context);
+            }
+            if (count($matches) !== 1) {
+                return OperationResult::failure('Ambiguous property reference. Specify property_id and set_id.', 'ambiguous_property', $context);
+            }
+            $fields = $item['fields'] ?? $item['property_values'] ?? null;
             if (is_string($fields)) {
-                $decoded = json_decode($fields, true);
-                $fields = is_array($decoded) ? $decoded : null;
+                $fields = json_decode($fields, true);
             }
-            if (!is_array($fields)) {
-                return OperationResult::validation('Property fields must be an array.', [
-                    'index' => $index,
-                    'property_id' => (int) ($definition['property_id'] ?? 0),
-                ]);
+            if (!is_array($fields) || !$fields) {
+                return OperationResult::validation('Property fields must be a non-empty array.', $context);
             }
-
-            $saveResult = $this->modelProperties->updatePropertiesValueEntities([
-                'entity_id' => $entityId,
-                'property_id' => (int) ($definition['property_id'] ?? 0),
-                'entity_type' => $entityType,
-                'set_id' => (int) ($definition['set_id'] ?? 0),
-                'fields' => $fields,
-            ], $languageCode);
-
-            if (!($saveResult instanceof OperationResult) || $saveResult->isFailure()) {
-                return OperationResult::fromLegacy($saveResult, [
-                    'false_message' => 'Failed to save property value.',
-                    'failure_code' => 'property_value_save_failed',
-                ]);
+            $definition = $matches[0];
+            $context['property_id'] = $definition['property_id'];
+            $context['set_id'] = $definition['set_id'];
+            $address = $definition['set_id'] . ':' . $definition['property_id'];
+            if (isset($seen[$address])) {
+                return OperationResult::validation('Duplicate property in this set.', $context);
+            }
+            $seen[$address] = true;
+            $validation = PropertyFieldContract::validateApiFields($fields, $definition['fields'], $creating, $context);
+            if ($validation->isFailure()) {
+                return $validation;
+            }
+            $writes[] = ['property_id' => $definition['property_id'], 'set_id' => $definition['set_id'], 'fields' => $fields];
+        }
+        if ($creating) {
+            foreach ($definitions as $definition) {
+                if (!isset($seen[$definition['set_id'] . ':' . $definition['property_id']])) {
+                    $context = ['property_id' => $definition['property_id'], 'set_id' => $definition['set_id']];
+                    $validation = PropertyFieldContract::validateApiFields([], $definition['fields'], true, $context);
+                    if ($validation->isFailure()) {
+                        return $validation;
+                    }
+                }
             }
         }
-
-        return OperationResult::success([], '', 'updated');
+        return OperationResult::success($writes);
     }
 
-    private function buildPropertyDefinitionMap(string $entityType, array $entityData, string $languageCode): array {
-        $definitions = [];
-        foreach ($this->buildPropertiesPayload($entityType, $entityData, $languageCode) as $propertyRow) {
-            $propertyId = (int) ($propertyRow['property_id'] ?? 0);
-            $propertyName = trim((string) ($propertyRow['name'] ?? ''));
-            if ($propertyId > 0) {
-                $definitions['id:' . $propertyId] = $propertyRow;
-            }
-            if ($propertyName !== '') {
-                $definitions['name:' . mb_strtolower($propertyName)] = $propertyRow;
-            }
-        }
-
-        return $definitions;
-    }
-
-    private function resolvePropertyDefinition(array $definitions, array $propertyPayload): ?array {
-        $propertyId = (int) ($propertyPayload['property_id'] ?? 0);
-        if ($propertyId > 0 && isset($definitions['id:' . $propertyId])) {
-            return $definitions['id:' . $propertyId];
-        }
-
-        $propertyName = trim((string) ($propertyPayload['name'] ?? ''));
-        if ($propertyName !== '' && isset($definitions['name:' . mb_strtolower($propertyName)])) {
-            return $definitions['name:' . mb_strtolower($propertyName)];
-        }
-
-        return null;
-    }
-
-    private function resolveEntitySetIds(string $entityType, array $entityData, string $languageCode): array {
+    private function resolveTypeId(string $entityType, array $context, string $languageCode): int {
         if ($entityType === 'page') {
-            $categoryId = (int) ($entityData['category_id'] ?? 0);
-            if ($categoryId <= 0) {
-                return [];
-            }
-            $typeId = (int) $this->modelCategories->getCategoryTypeId($categoryId, $languageCode);
-            if ($typeId <= 0) {
-                return [];
-            }
-
-            return array_values(array_map('intval', $this->modelCategoriesTypes->getCategoriesTypeSetsData($typeId)));
+            return (int) $this->modelCategories->getCategoryTypeId((int) ($context['category_id'] ?? 0), $languageCode);
         }
-
-        $typeId = (int) ($entityData['type_id'] ?? 0);
-        if ($typeId <= 0) {
-            return [];
-        }
-
-        return array_values(array_map('intval', $this->modelCategoriesTypes->getCategoriesTypeSetsData($typeId)));
+        return (int) ($context['type_id'] ?? 0);
     }
 
     private function loadEntityRow(string $entityType, int $entityId, string $languageCode): ?array {
@@ -306,20 +331,10 @@ final class ContentApiService {
         return is_array($row) ? $row : null;
     }
 
-    private function sanitizeEntityPayload(string $entityType, array $payload, string $languageCode): array {
-        $payload = $this->unwrapEntityPayload($payload, $entityType);
-        $allowedKeys = $entityType === 'page'
-            ? ['page_id', 'parent_page_id', 'category_id', 'status', 'title', 'slug', 'route_path', 'short_description', 'description', 'search_enabled', 'search_scope_mask', 'search_scope_public', 'search_scope_manager', 'search_scope_admin']
-            : ['category_id', 'type_id', 'title', 'slug', 'route_path', 'description', 'short_description', 'parent_id', 'status', 'search_enabled', 'search_scope_mask', 'search_scope_public', 'search_scope_manager', 'search_scope_admin'];
-
-        $entityPayload = SafeMySQL::gi()->filterArray($payload, $allowedKeys);
-        $entityPayload['language_code'] = $languageCode;
-
-        if (isset($entityPayload['description']) && is_string($entityPayload['description'])) {
-            $entityPayload['description'] = FileSystem::extractBase64Images($entityPayload['description']);
-        }
-
-        return $entityPayload;
+    private function writableFields(string $entityType): array {
+        $contextFields = $entityType === 'page' ? ['parent_page_id', 'category_id'] : ['parent_id', 'type_id'];
+        return array_merge($contextFields, ['title', 'status', 'slug', 'route_path', 'short_description', 'description',
+            'search_enabled', 'search_scope_mask', 'search_scope_public', 'search_scope_manager', 'search_scope_admin']);
     }
 
     private function unwrapEntityPayload(array $payload, string $entityType): array {
@@ -334,62 +349,9 @@ final class ContentApiService {
         return $payload;
     }
 
-    private function extractPropertiesPayload(array $payload): array {
-        $properties = $payload['properties'] ?? null;
-        if (is_array($properties)) {
-            return array_values($properties);
-        }
-
-        foreach (['page', 'category', 'entity'] as $containerKey) {
-            if (!empty($payload[$containerKey]) && is_array($payload[$containerKey]) && !empty($payload[$containerKey]['properties']) && is_array($payload[$containerKey]['properties'])) {
-                return array_values($payload[$containerKey]['properties']);
-            }
-        }
-
-        return [];
-    }
-
-    private function buildDefaultFields(array $propertyRow): array {
-        $defaultValues = [];
-        if (!empty($propertyRow['default_values'])) {
-            $decoded = json_decode((string) $propertyRow['default_values'], true);
-            if (is_array($decoded)) {
-                $defaultValues = $decoded;
-            }
-        }
-
-        if ($defaultValues === []) {
-            $defaultValues = [[
-                'type' => 'text',
-                'label' => (string) ($propertyRow['name'] ?? ''),
-                'title' => '',
-                'default' => '',
-                'multiple' => !empty($propertyRow['is_multiple']) ? 1 : 0,
-                'required' => !empty($propertyRow['is_required']) ? 1 : 0,
-            ]];
-        }
-
-        $fields = [];
-        foreach (array_values($defaultValues) as $index => $item) {
-            $fields[] = [
-                'uid' => isset($item['uid']) && is_scalar($item['uid']) && trim((string) $item['uid']) !== ''
-                    ? (string) $item['uid']
-                    : 'default_' . $index,
-                'type' => (string) ($item['type'] ?? 'text'),
-                'value' => $item['default'] ?? '',
-                'label' => (string) ($item['label'] ?? ($propertyRow['name'] ?? '')),
-                'multiple' => isset($item['multiple']) ? (int) $item['multiple'] : (!empty($propertyRow['is_multiple']) ? 1 : 0),
-                'required' => isset($item['required']) ? (int) $item['required'] : (!empty($propertyRow['is_required']) ? 1 : 0),
-                'title' => (string) ($item['title'] ?? ''),
-            ];
-        }
-
-        return $fields;
-    }
-
-    private function mergeMissingRequiredFieldsForUpdate(string $entityType, array $entityPayload, array $currentEntity): array {
+    private function mergeFieldsForUpdate(string $entityType, array $entityPayload, array $currentEntity): array {
         $fallbackKeys = $entityType === 'page'
-            ? ['category_id', 'title', 'status']
+            ? ['category_id', 'parent_page_id', 'title', 'status']
             : ['type_id', 'title', 'description', 'parent_id', 'status'];
 
         foreach ($fallbackKeys as $key) {
@@ -398,6 +360,19 @@ final class ContentApiService {
             }
         }
 
+        $scopes = ['search_scope_public' => Constants::SEARCH_SCOPE_PUBLIC, 'search_scope_manager' => Constants::SEARCH_SCOPE_MANAGER,
+            'search_scope_admin' => Constants::SEARCH_SCOPE_ADMIN];
+        $changedScopes = array_intersect_key($entityPayload, $scopes);
+        if (array_key_exists('search_enabled', $entityPayload) || array_key_exists('search_scope_mask', $entityPayload) || $changedScopes !== []) {
+            $entityPayload['search_enabled'] ??= $currentEntity['search_enabled'];
+            if (!array_key_exists('search_scope_mask', $entityPayload)) {
+                $mask = (int) $currentEntity['search_scope_mask'];
+                foreach ($changedScopes as $key => $enabled) {
+                    $mask = filter_var($enabled, FILTER_VALIDATE_BOOLEAN) ? ($mask | $scopes[$key]) : ($mask & ~$scopes[$key]);
+                }
+                $entityPayload['search_scope_mask'] = $mask;
+            }
+        }
         return $entityPayload;
     }
 

@@ -1,59 +1,14 @@
 /*Редактирование профиля пользователя*/
+// @ee-align 257 | @ee-flow 11>3>8 | @ee-intent issue and revoke the selected credential
 
 $(document).ready(function () {
     setActiveNavLink('/admin/users');
 
-    function updateApiKeyUi(meta, rawKey) {
-        var generateBtn = $('#generate-api-key-btn');
-        var revokeBtn = $('#revoke-api-key-btn');
-        var output = $('#generated-api-key-output');
-        var status = $('#api-key-status');
-        var metaBox = $('#api-key-meta');
-        var neverLabel = metaBox.data('never-label') || 'never';
-        var prefixLabel = metaBox.data('prefix-label') || 'Prefix';
-        var createdLabel = metaBox.data('created-label') || 'Created';
-        var lastUsedLabel = metaBox.data('last-used-label') || 'Last used';
-        var lastIpLabel = metaBox.data('last-ip-label') || 'Last IP';
-        var missingLabel = metaBox.data('missing-label') || 'No active API key';
-        var accessOnlyAdminLabel = metaBox.data('access-only-admin') || 'API is currently available only to the CMS administrator.';
-        var activeLabel = metaBox.data('active-label') || 'active';
-        var generateLabel = generateBtn.data('generate-label') || 'Generate API key';
-        var regenerateLabel = generateBtn.data('regenerate-label') || 'Regenerate API key';
-
-        if (typeof rawKey === 'string') {
-            output.val(rawKey);
-        }
-
-        if (meta && typeof meta === 'object') {
-            var prefix = meta.key_prefix ? String(meta.key_prefix) + '...' : '';
-            status.html('<span class="badge text-bg-success">' + activeLabel + '</span>' + (prefix ? '<span class="ms-2 text-muted">' + prefix + '</span>' : ''));
-            generateBtn.text(regenerateLabel);
-            revokeBtn.prop('disabled', false);
-
-            var metaHtml = '';
-            if (prefix) {
-                metaHtml += '<div><strong>' + prefixLabel + ':</strong> ' + prefix + '</div>';
-            }
-            if (meta.created_at) {
-                metaHtml += '<div><strong>' + createdLabel + ':</strong> ' + meta.created_at + '</div>';
-            }
-            metaHtml += '<div><strong>' + lastUsedLabel + ':</strong> ' + (meta.last_used_at || neverLabel) + '</div>';
-            if (meta.last_used_ip) {
-                metaHtml += '<div><strong>' + lastIpLabel + ':</strong> ' + meta.last_used_ip + '</div>';
-            }
-            metaBox.html(metaHtml);
-            return;
-        }
-
-        status.html('<span class="text-muted">' + missingLabel + '</span>');
-        generateBtn.text(generateLabel);
-        revokeBtn.prop('disabled', true);
-        metaBox.text(accessOnlyAdminLabel);
-        if (typeof rawKey !== 'string') {
-            output.val('');
-        }
+    function updateApiKeyListVisibility() {
+        var hasKeys = $('#api-key-list tr[data-key-id]').length > 0;
+        $('#api-key-empty').prop('hidden', hasKeys);
+        $('#api-key-table').prop('hidden', !hasKeys);
     }
-
     $("#edit_users").submit(function (event) {
         if (event.isDefaultPrevented()) {
             return;
@@ -95,78 +50,59 @@ $(document).ready(function () {
     });
 
     $('#generate-api-key-btn').on('click', function () {
-        var button = $(this);
-        var userId = parseInt(button.data('user-id'), 10) || 0;
-        if (userId <= 0) {
-            actions.showNotification('ERROR', 'danger');
-            return;
-        }
-
-        var originalText = button.text();
-        button.prop('disabled', true).text(button.data('pending-label') || originalText);
-        $('#revoke-api-key-btn').prop('disabled', true);
-
-        AppCore.sendAjaxRequest(
-            button.data('action-url') || ('/admin/user_api_key_generate/id/' + userId),
-            {},
-            'POST',
-            'json',
-            function (data) {
-                button.prop('disabled', false).text(originalText);
-                if (!data || data.error !== 'no') {
-                    actions.showNotification((data && (data.message || data.error)) || 'ERROR', 'danger');
-                    return;
-                }
-
-                updateApiKeyUi(data.meta || null, data.api_key || '');
-                actions.showNotification(button.data('success-text') || 'API key generated', 'primary');
-            },
-            function (jqXHR, textStatus, errorThrown) {
-                button.prop('disabled', false).text(originalText);
-                actions.showNotification('ERROR', 'danger');
-                console.error('API key generation failed:', textStatus, errorThrown, jqXHR.responseText);
+        var button = $(this).prop('disabled', true);
+        var scopeOption = $('#api-key-scope option:selected');
+        var payload = {label: $('#api-key-label').val(), access_scope: scopeOption.val(), csrf: button.data('csrf')};
+        AppCore.sendAjaxRequest(button.data('action-url'), payload, 'POST', 'json', function (data) {
+            button.prop('disabled', false);
+            if (!data || data.error !== 'no') {
+                actions.showNotification((data && (data.message || data.error)) || 'ERROR', 'danger');
+                return;
             }
-        );
+            var meta = data.meta;
+            var row = $('#api-key-template').clone().removeAttr('id').prop('hidden', false).attr('data-key-id', meta.api_key_id);
+            ['label', 'key_prefix', 'created_at'].forEach(function (field) {
+                row.find('[data-field="' + field + '"]').text(meta[field]);
+            });
+            row.find('[data-field="scope"]').text(scopeOption.text());
+            $('#api-key-list').prepend(row);
+            updateApiKeyListVisibility();
+            $('#generated-api-key').prop('hidden', false).attr('data-key-id', meta.api_key_id);
+            $('#generated-api-key-output').val(data.api_key).trigger('focus').trigger('select');
+            actions.showNotification(button.data('success-text'), 'primary');
+        }, function () {
+            button.prop('disabled', false);
+            actions.showNotification('ERROR', 'danger');
+        });
     });
 
-    $('#revoke-api-key-btn').on('click', function () {
+    $('#api-key-list').on('click', '.revoke-api-key', function () {
+        var list = $('#api-key-list');
         var button = $(this);
-        var userId = parseInt(button.data('user-id'), 10) || 0;
-        if (userId <= 0) {
-            actions.showNotification('ERROR', 'danger');
+        var row = button.closest('[data-key-id]');
+        var id = row.attr('data-key-id');
+        if (!id || !window.confirm(list.data('confirm-text') + ' ' + row.find('[data-field="key_prefix"]').text())) {
             return;
         }
-        if (!window.confirm(button.data('confirm-text') || 'Revoke active API key?')) {
-            return;
-        }
-
-        var originalText = button.text();
-        button.prop('disabled', true).text(button.data('pending-label') || originalText);
-        $('#generate-api-key-btn').prop('disabled', true);
-
-        AppCore.sendAjaxRequest(
-            button.data('action-url') || ('/admin/user_api_key_revoke/id/' + userId),
-            {},
-            'POST',
-            'json',
-            function (data) {
-                button.prop('disabled', false).text(originalText);
-                $('#generate-api-key-btn').prop('disabled', false);
-                if (!data || data.error !== 'no') {
-                    actions.showNotification((data && (data.message || data.error)) || 'ERROR', 'danger');
-                    return;
-                }
-
-                updateApiKeyUi(null);
-                actions.showNotification(button.data('success-text') || 'API key revoked', 'primary');
-            },
-            function (jqXHR, textStatus, errorThrown) {
-                button.prop('disabled', false).text(originalText);
-                $('#generate-api-key-btn').prop('disabled', false);
-                actions.showNotification('ERROR', 'danger');
-                console.error('API key revoke failed:', textStatus, errorThrown, jqXHR.responseText);
+        button.prop('disabled', true);
+        AppCore.sendAjaxRequest(list.data('revoke-url'), {api_key_id: id, csrf: list.data('csrf')}, 'POST', 'json', function (data) {
+            if (!data || data.error !== 'no') {
+                button.prop('disabled', false);
+                actions.showNotification((data && (data.message || data.error)) || 'ERROR', 'danger');
+                return;
             }
-        );
+            row.remove();
+            updateApiKeyListVisibility();
+            if ($('#generated-api-key').attr('data-key-id') === id) {
+                $('#generated-api-key-output').val('');
+                $('#generated-api-key').prop('hidden', true).removeAttr('data-key-id');
+            }
+            $('#generate-api-key-btn').trigger('focus');
+            actions.showNotification(list.data('success-text'), 'primary');
+        }, function () {
+            button.prop('disabled', false);
+            actions.showNotification('ERROR', 'danger');
+        });
     });
 
     $('#new_pass_conf, #new_pass').on('input', function () {

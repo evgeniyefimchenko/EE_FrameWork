@@ -11,9 +11,8 @@ if (USE_APDEX_INDEX) {
     $start_time = microtime(true);
 }
 
-if (version_compare(phpversion(), '8.0', '<') == true) {
-    die('PHP - Нужна версия 8.0 или выше!');
-}
+// @ee-align 257 | @ee-flow 11>3>8
+require_once __DIR__ . '/inc/startup.php';
 
 $configPath = __DIR__ . '/inc/configuration.php';
 $debug = false;
