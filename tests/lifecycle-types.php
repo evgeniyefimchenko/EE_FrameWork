@@ -57,10 +57,11 @@ try {
     $named = ['name' => $prefix, 'language_code' => $lang];
     $fields = '[{"uid":"sku","type":"text","default":"initial"}]';
     $fieldType = $insert(Constants::PROPERTY_TYPES_TABLE, $named + ['fields' => $fields]);
-    $property = $insert(Constants::PROPERTIES_TABLE, $named + [
+    $propertyDefinition = $named + [
         'type_id' => $fieldType, 'entity_type' => 'all', 'is_multiple' => 0, 'is_required' => 0,
         'search_enabled_default' => 0, 'default_values' => $fields,
-    ]);
+    ];
+    $property = $insert(Constants::PROPERTIES_TABLE, $propertyDefinition);
     $sets = [];
     foreach (['old', 'new', 'shared'] as $name) {
         $sets[$name] = $insert(Constants::PROPERTY_SETS_TABLE, ['name' => $prefix . $name, 'language_code' => $lang]);
@@ -103,8 +104,7 @@ try {
         expectType($properties->updatePropertiesValueEntities($address + ['set_id' => $new], ENV_DEF_LANG)->isFailure(), 'A write used another owner language.');
         expectType($properties->updatePropertiesValueEntities($address + ['set_id' => $new], $lang)->isSuccess(), 'A valid inherited assignment was rejected.');
     }
-    $notInSet = $insert(Constants::PROPERTIES_TABLE, ['name' => $prefix . 'other-field', 'type_id' => $fieldType,
-        'language_code' => $lang, 'entity_type' => 'all', 'default_values' => $fields]);
+    $notInSet = $insert(Constants::PROPERTIES_TABLE, array_replace($propertyDefinition, ['name' => $prefix . 'other-field']));
     $invalidField = ['entity_type' => 'page', 'entity_id' => $page, 'set_id' => $new, 'property_id' => $notInSet, 'fields' => [['uid' => 'sku', 'value' => 'stale']]];
     expectType($properties->updatePropertiesValueEntities($invalidField, $lang)->isFailure(), 'A property outside the assigned set was saved.');
     expectType($rows('category', $category)[$shared] === $sharedValue, 'Reparenting overwrote a shared value.');
