@@ -1,5 +1,6 @@
 <?php
 
+use classes\system\ContentApiService;
 use classes\system\PropertyFieldContract;
 
 // @ee-align 257 | @ee-flow 11>3>8 | @ee-intent preserve property values when patching by UID
@@ -12,6 +13,7 @@ $classes = dirname(__DIR__) . '/classes/system/';
 require_once is_file($classes . 'sysclass.php') ? $classes . 'sysclass.php' : $classes . 'SysClass.php';
 require_once $classes . 'OperationResult.php';
 require_once $classes . 'PropertyFieldContract.php';
+require_once $classes . 'ContentApiService.php';
 
 function expectFields(bool $condition, string $message): void {
     if (!$condition) {
@@ -93,4 +95,17 @@ foreach ([
     $validate = static fn($value) => PropertyFieldContract::validateApiFields([['uid' => 'when', 'value' => $value]], $definition, false, [])->isSuccess();
     expectFields($validate($good) && !$validate($bad), 'Invalid calendar or time validation: ' . $type);
 }
+
+// Use a root without application models to exercise the real model factory.
+define('ENV_SITE_PATH', __DIR__ . '/');
+define('ENV_APP_DIRECTORY', 'app');
+define('ENV_DIRSEP', DIRECTORY_SEPARATOR);
+$missingModelError = null;
+try {
+    new ContentApiService();
+} catch (RuntimeException $error) {
+    $missingModelError = $error->getMessage();
+}
+expectFields(str_contains($missingModelError ?? '', 'm_pages'), 'Content API did not identify the missing model.');
+
 echo "content-fields OK\n";

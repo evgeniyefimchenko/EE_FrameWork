@@ -495,29 +495,35 @@ Redirect и штатный error flow.
 
 ## ContentApiService
 
-`ContentApiService` используется административным `/api/v1` и должен вызываться только после проверки admin API key.
+`classes\system\ContentApiService` работает внутри загруженного фреймворка. При обращении по HTTP контроллер `/api/v1` проверяет ключ активного администратора до вызова сервиса. Для чтения схемы достаточно `schema:read`. Чтение существующей сущности и операции записи требуют `content:write`. При прямом вызове PHP проверку доступа выполняет вызывающий код.
 
-### `ContentApiService::getEntity(string $entityType, int $entityId, string $languageCode = ''): OperationResult`
+### `$service->getEntity(string $entityType, int $entityId, string $languageCode = ''): OperationResult`
 
 Читает категорию или страницу вместе с `properties`.
 
-### `ContentApiService::createEntity(string $entityType, array $payload): OperationResult`
+### `$service->createEntity(string $entityType, array $payload): OperationResult`
 
-Создаёт категорию или страницу и затем сохраняет переданные `properties`.
+Создаёт категорию или страницу и сохраняет переданные `properties` в одной транзакции.
 
-### `ContentApiService::updateEntity(string $entityType, int $entityId, array $payload): OperationResult`
+### `$service->updateEntity(string $entityType, int $entityId, array $payload): OperationResult`
 
-Обновляет core-поля сущности и значения её свойств.
+Обновляет переданные поля сущности и значения свойств. Для изменения одного поля свойства передай его UID и новое значение. Остальные UID сохранят свои значения.
 
-### `ContentApiService::getEntitySchema(string $entityType, array $context = []): OperationResult`
+### `$service->getEntitySchema(string $entityType, int $contextId, string $languageCode = ''): OperationResult`
 
-Возвращает schema/template для API-создания:
+Передай положительный целочисленный `$contextId` из целевой установки. Для `page` это ID категории (`category_id`), для `category` это ID типа категории (`type_id`). Контекст должен существовать для выбранного языка. Результат содержит `entity_fields`, `entity_defaults` и назначенные `properties`.
 
-- для `page` нужен `category_id`;
-- для `category` нужен `type_id`;
-- в ответе приходят `entity_fields`, `entity_defaults` и `properties`.
+Пример чтения схемы страницы для известного `$categoryId` после проверки доступа.
 
-Схема свойств возвращает field `uid`, `type`, default/value и метаданные ввода. Для `date-range` значение имеет структурный формат:
+```php
+$service = new \classes\system\ContentApiService();
+$result = $service->getEntitySchema('page', $categoryId, 'RU');
+if ($result->isSuccess()) {
+    $properties = $result->getData()['properties'];
+}
+```
+
+Схема поля свойства содержит `uid`, `type`, значения `default` и `value`, а также параметры ввода. Пример значения `date-range`.
 
 ```json
 {
@@ -526,9 +532,9 @@ Redirect и штатный error flow.
 }
 ```
 
-В repeatable-свойствах этот объект повторяется массивом по индексам элементов. `date-range` участвует в поисковом индексе, но не является generic materialized filter type: фильтрация по пересечению дат должна описываться отдельной прикладной логикой.
+В повторяемом свойстве поле `date-range` содержит массив таких объектов. Диапазон дат участвует в поисковом индексе. Фильтрацию по пересечению диапазонов реализует прикладной код.
 
-Для `repeatable-group` field schema содержит дочерний массив `fields`, а значение хранит строки группы:
+У поля `repeatable-group` схема дочерних полей находится в `fields`, строки группы хранятся в `value`. Фрагмент значения поля приведён ниже.
 
 ```json
 {
@@ -545,14 +551,9 @@ Redirect и штатный error flow.
 }
 ```
 
-Внутри repeatable/composite-свойства `repeatable-group.value` становится двумерным массивом: внешний уровень — индекс основного элемента, внутренний — строки группы. Этот тип searchable, но не является `ee_filters` field type; nested-фильтрация по датам/ценам описывается отдельно от generic filters.
+В повторяемом родительском свойстве `value` поля `repeatable-group` содержит двумерный массив. Внешний индекс выбирает элемент родителя, внутренний индекс выбирает строку группы. Значения участвуют в поиске. Для фильтрации по вложенным датам или ценам нужна прикладная логика.
 
-Security-ожидания для `/api/v1`:
-
-- активный admin API key;
-- throttling read/write запросов;
-- structured audit log для read/create/update операций;
-- JSON-ошибка без raw exception dump.
+Контроллер `/api/v1` ограничивает частоту запросов, записывает успешные чтения схем и сущностей, создание и обновление в журнал аудита и возвращает ошибки в формате JSON. [Контракт HTTP API](13_CatalogApi.md)
 
 ## Константы, которые нужно помнить
 

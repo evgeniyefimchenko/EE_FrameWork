@@ -13,14 +13,18 @@ final class ContentApiService {
     private object $modelProperties;
 
     public function __construct() {
-        $this->modelPages = SysClass::getModelObject('admin', 'm_pages');
-        $this->modelCategories = SysClass::getModelObject('admin', 'm_categories');
-        $this->modelCategoriesTypes = SysClass::getModelObject('admin', 'm_categories_types');
-        $this->modelProperties = SysClass::getModelObject('admin', 'm_properties');
+        $this->modelPages = self::requireModel('m_pages');
+        $this->modelCategories = self::requireModel('m_categories');
+        $this->modelCategoriesTypes = self::requireModel('m_categories_types');
+        $this->modelProperties = self::requireModel('m_properties');
+    }
 
-        if (!$this->modelPages || !$this->modelCategories || !$this->modelCategoriesTypes || !$this->modelProperties) {
-            throw new \RuntimeException('Failed to initialize content API models.');
+    private static function requireModel(string $name): object {
+        $model = SysClass::getModelObject('admin', $name);
+        if ($model === false) {
+            throw new \RuntimeException('Failed to initialize content API model: ' . $name);
         }
+        return $model;
     }
 
     public function getEntity(string $entityType, int $entityId, string $languageCode = ''): OperationResult {

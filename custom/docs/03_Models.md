@@ -9,6 +9,9 @@
 ### Из контроллера через loadModel()
 
 ```php
+if (!$this->requireAccess($roles)) {
+    return;
+}
 $this->loadModel('m_pages');
 $page = $this->models['m_pages']->getPageData($pageId, $languageCode);
 ```
@@ -18,7 +21,10 @@ $page = $this->models['m_pages']->getPageData($pageId, $languageCode);
 ### Через SysClass::getModelObject()
 
 ```php
-$modelPages = SysClass::getModelObject('admin', 'm_pages');
+$modelPages = \classes\system\SysClass::getModelObject('admin', 'm_pages');
+if ($modelPages === false) {
+    throw new \RuntimeException('Page model m_pages is unavailable.');
+}
 $page = $modelPages->getPageData($pageId, 'RU');
 ```
 
