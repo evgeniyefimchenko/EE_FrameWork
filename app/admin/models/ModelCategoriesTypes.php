@@ -2,6 +2,7 @@
 
 use classes\plugins\SafeMySQL;
 use classes\system\Constants;
+use classes\system\ContentWriteTransaction;
 use classes\system\Hook;
 use classes\system\Logger;
 use classes\system\OperationResult;
@@ -18,11 +19,6 @@ class ModelCategoriesTypes {
         'description',
         'language_code',
     ];
-
-    private array $directSetsCache = [];
-    private array $effectiveSetsCache = [];
-    private array $parentIdsCache = [];
-    private array $childrenIdsCache = [];
 
     /**
      * Получает все типы категорий, с учетом определенных параметров фильтрации и структуры
@@ -110,7 +106,7 @@ class ModelCategoriesTypes {
      */
     private function getDescendantTypeIds($types, $parent_type_id, &$descendants = []) {
         foreach ($types as $type) {
-            if ($type['parent_type_id'] == $parent_type_id) {
+            if ($type['parent_type_id'] == $parent_type_id && !in_array($type['type_id'], $descendants)) {
                 $descendants[] = $type['type_id'];
                 $this->getDescendantTypeIds($types, $type['type_id'], $descendants);
             }
@@ -147,7 +143,12 @@ class ModelCategoriesTypes {
                 : '__root__';
             $children[$parentKey][] = $type;
         }
-        $buildTree = function ($parentId) use ($children, &$buildTree) {
+        $visited = [];
+        $buildTree = function ($parentId) use ($children, &$buildTree, &$visited) {
+            if (isset($visited[$parentId])) {
+                return [];
+            }
+            $visited[$parentId] = true;
             $branch = [];
             $parentKey = $parentId === null || $parentId === ''
                 ? '__root__'
@@ -174,53 +175,35 @@ class ModelCategoriesTypes {
      * @param int $type_id ID типа, для которого нужно получить подчинённые типы
      * @return array Массив type_id всех подчинённых типов по переданному type_id
      */
-    function getAllTypeChildrensIds($type_id) {
-        $type_id = (int) $type_id;
-        if (isset($this->childrenIdsCache[$type_id])) {
-            return $this->childrenIdsCache[$type_id];
-        }
-        $subTypes = [];
-        $query = "SELECT type_id FROM ?n WHERE parent_type_id = ?i";
-        $result = SafeMySQL::gi()->getAll($query, Constants::CATEGORIES_TYPES_TABLE, $type_id);
-        foreach ($result as $row) {
-            $subTypes[] = $row['type_id'];
-            $subTypes = array_merge($subTypes, $this->getAllTypeChildrensIds($row['type_id']));
-        }
-        $this->childrenIdsCache[$type_id] = $subTypes;
-        return $this->childrenIdsCache[$type_id];
+    public function getAllTypeChildrensIds($type_id): array {
+        return $this->getRelatedTypeIds([(int) $type_id], true);
     }
 
-    /**
-     * Получает все type_id начиная с переданного и всех вышестоящих родителей
-     * Использует рекурсивный метод на уровне PHP для нахождения всех родительских type_id
-     * @param int $type_id Начальный type_id для поиска
-     * @return array Массив всех найденных type_id включая начальный и всех родителей
-     */
+    /** Родители в порядке от ближайшего. Сам переданный тип в результат не входит. */
     public function getAllTypeParentsIds(int $type_id): array {
-        if (isset($this->parentIdsCache[$type_id])) {
-            return $this->parentIdsCache[$type_id];
-        }
-        $result = [];
-        if (!$type_id) {
-            return $result;
-        }
-        $this->findParentsType($type_id, $result);
-        $this->parentIdsCache[$type_id] = $result;
-        return $this->parentIdsCache[$type_id];
+        return $this->getRelatedTypeIds([$type_id], false);
     }
 
-    /**
-     * Рекурсивно находит всех родителей для заданного type_id и добавляет их в массив результатов
-     * @param int $type_id Начальный type_id для поиска
-     * @param array $result Массив для сохранения найденных type_id
-     */
-    private function findParentsType(int $type_id, array &$result) {
-        $sql = 'SELECT parent_type_id FROM ?n WHERE type_id = ?i';
-        $parent_type_id = SafeMySQL::gi()->getOne($sql, Constants::CATEGORIES_TYPES_TABLE, $type_id);
-        if ($parent_type_id !== null) {
-            $result[] = (int) $parent_type_id;
-            $this->findParentsType($parent_type_id, $result);
+    private function getRelatedTypeIds(array $typeIds, bool $descendants): array {
+        $frontier = $this->normalizeIntegerIds($typeIds);
+        $seen = array_fill_keys($frontier, true);
+        $related = [];
+        $sql = $descendants
+            ? 'SELECT type_id FROM ?n WHERE parent_type_id IN (?a)'
+            : 'SELECT DISTINCT parent_type_id FROM ?n WHERE type_id IN (?a) AND parent_type_id IS NOT NULL';
+        while ($frontier) {
+            $next = SafeMySQL::gi()->getCol($sql, Constants::CATEGORIES_TYPES_TABLE, $frontier);
+            $frontier = [];
+            foreach ($next as $id) {
+                $id = (int) $id;
+                if (!isset($seen[$id])) {
+                    $seen[$id] = true;
+                    $frontier[] = $id;
+                    $related[] = $id;
+                }
+            }
         }
+        return $related;
     }
 
     /**
@@ -271,49 +254,51 @@ class ModelCategoriesTypes {
      * @param string $languageCode Код языка по стандарту ISO 3166-2. По умолчанию используется значение из константы ENV_DEF_LANG
      * @return int|bool ID нового или обновленного типа или false в случае ошибки
      */
-    public function updateCategoriesTypeData(array $typeData = [], string $languageCode = ENV_DEF_LANG): OperationResult {
-        $typeData = SafeMySQL::gi()->filterArray($typeData, self::CATEGORY_TYPE_WRITE_FIELDS);
-        $typeData = array_map(static function ($value) {
-            return is_string($value) ? trim($value) : $value;
-        }, $typeData);
-        $typeData['language_code'] = $languageCode;
+    public function updateCategoriesTypeData(array $typeData = [], string $languageCode = ENV_DEF_LANG, ?array $directSetIds = null): OperationResult {
+        $db = SafeMySQL::gi();
+        $typeData = $db->filterArray($typeData, self::CATEGORY_TYPE_WRITE_FIELDS);
+        $typeData = array_map(static fn($value) => is_string($value) ? trim($value) : $value, $typeData);
         if (empty($typeData['name'])) {
             return OperationResult::validation('Не указано имя типа категории', $typeData);
         }
-        if (!isset($typeData['description'])) {
-            $typeData['description'] = $typeData['name'];
-        }
-        if (!isset($typeData['parent_type_id']) || (isset($typeData['parent_type_id']) && !$typeData['parent_type_id'])) {
-            $typeData['parent_type_id'] = NULL;
-        }
-        if (!empty($typeData['type_id']) && $typeData['type_id'] != 0) {
-            $type_id = $typeData['type_id'];
-            unset($typeData['type_id']); // Удаляем type_id из массива данных, чтобы избежать его обновление
-            $sql = "UPDATE ?n SET ?u WHERE type_id = ?i";
-            $result = SafeMySQL::gi()->query($sql, Constants::CATEGORIES_TYPES_TABLE, $typeData, $type_id);
-            $this->invalidateTypeSetCaches(array_merge([$type_id], $this->getAllTypeChildrensIds($type_id)));
-            if (!$result) {
-                Logger::error('category_type', 'Ошибка обновления типа категории', ['type_data' => $typeData, 'query' => SafeMySQL::gi()->lastQuery()], ['initiator' => __FUNCTION__]);
-                return OperationResult::failure('Ошибка обновления типа категории', 'category_type_update_error', ['type_data' => $typeData]);
-            }
-            return OperationResult::success((int) $type_id, '', 'updated');
-        }
-        // Проверяем уникальность имени
-        $existingType = $this->getIdCategoriesTypeByName($typeData['name']);
-        if ($existingType) {
-            return OperationResult::failure('Тип категории с таким именем уже существует', 'duplicate_category_type', ['type_data' => $typeData]);
-        }
+        $typeData['description'] ??= $typeData['name'];
+        $typeData['language_code'] = $languageCode;
+        $typeId = (int) ($typeData['type_id'] ?? 0);
         unset($typeData['type_id']);
-        $sql = "INSERT INTO ?n SET ?u";
-        $result = SafeMySQL::gi()->query($sql, Constants::CATEGORIES_TYPES_TABLE, $typeData);
-        if ($result) {
-            $this->invalidateTypeSetCaches();
-        }
-        if (!$result) {
-            Logger::error('category_type', 'Ошибка создания типа категории', ['type_data' => $typeData, 'query' => SafeMySQL::gi()->lastQuery()], ['initiator' => __FUNCTION__]);
-            return OperationResult::failure('Ошибка создания типа категории', 'category_type_insert_error', ['type_data' => $typeData]);
-        }
-        return OperationResult::success((int) SafeMySQL::gi()->insertId(), '', 'created');
+
+        return ContentWriteTransaction::run(function () use ($db, $typeData, $typeId, $languageCode, $directSetIds): OperationResult {
+            // Lock the language tree while validating a move, including simultaneous opposite moves.
+            $tree = $db->getInd('type_id', 'SELECT type_id, parent_type_id FROM ?n WHERE language_code = ?s ORDER BY type_id FOR UPDATE',
+                Constants::CATEGORIES_TYPES_TABLE, $languageCode);
+            if ($typeId && !isset($tree[$typeId])) {
+                return OperationResult::validation('Тип категории не найден для выбранного языка', ['type_id' => $typeId]);
+            }
+            $oldParentId = (int) ($tree[$typeId]['parent_type_id'] ?? 0);
+            $parentId = array_key_exists('parent_type_id', $typeData) ? (int) $typeData['parent_type_id'] : $oldParentId;
+            $visited = [$typeId => true];
+            for ($id = $parentId; $id !== 0; $id = (int) $tree[$id]['parent_type_id']) {
+                if (isset($visited[$id]) || !isset($tree[$id])) {
+                    return OperationResult::validation('Недопустимый родитель типа категории', ['parent_type_id' => $parentId]);
+                }
+                $visited[$id] = true;
+            }
+            $typeData['parent_type_id'] = $parentId ?: null;
+            $isNew = !$typeId;
+            if ($isNew) {
+                if ($this->getIdCategoriesTypeByName($typeData['name'], $languageCode)) {
+                    return OperationResult::failure('Тип категории с таким именем уже существует', 'duplicate_category_type');
+                }
+                $db->query('INSERT INTO ?n SET ?u', Constants::CATEGORIES_TYPES_TABLE, $typeData);
+                $typeId = (int) $db->insertId();
+            } else {
+                $db->query('UPDATE ?n SET ?u WHERE type_id = ?i', Constants::CATEGORIES_TYPES_TABLE, $typeData, $typeId);
+            }
+            $linksChanged = $directSetIds !== null && $this->replaceDirectSetLinks($typeId, $directSetIds);
+            if ($linksChanged || (!$isNew && $parentId !== $oldParentId)) {
+                $this->dispatchTypeChange($typeId);
+            }
+            return OperationResult::success($typeId, '', $isNew ? 'created' : 'updated');
+        });
     }
 
     /**
@@ -329,7 +314,6 @@ class ModelCategoriesTypes {
             }
             $sql_delete = "DELETE FROM ?n WHERE type_id = ?i";
             $result = SafeMySQL::gi()->query($sql_delete, Constants::CATEGORIES_TYPES_TABLE, $type_id);
-            $this->invalidateTypeSetCaches();
             return $result
                 ? OperationResult::success(['type_id' => $type_id], '', 'deleted')
                 : OperationResult::failure('Ошибка при выполнении запроса DELETE', 'category_type_delete_error', ['type_id' => $type_id]);
@@ -369,67 +353,16 @@ class ModelCategoriesTypes {
         if (empty($typeIds)) {
             return [];
         }
-        $result = [];
-        $missingTypeIds = [];
-        foreach ($typeIds as $typeId) {
-            if (array_key_exists($typeId, $this->directSetsCache)) {
-                foreach ($this->directSetsCache[$typeId] as $setId) {
-                    $result[$setId] = $setId;
-                }
-                continue;
-            }
-            $missingTypeIds[] = $typeId;
-        }
-
-        if (!empty($missingTypeIds)) {
-            $rows = SafeMySQL::gi()->getAll(
-                'SELECT type_id, set_id FROM ?n WHERE type_id IN (?a)',
-                Constants::CATEGORY_TYPE_TO_PROPERTY_SET_TABLE,
-                $missingTypeIds
-            );
-            foreach ($missingTypeIds as $typeId) {
-                $this->directSetsCache[$typeId] = [];
-            }
-            foreach ($rows as $row) {
-                $typeId = (int) ($row['type_id'] ?? 0);
-                $setId = (int) ($row['set_id'] ?? 0);
-                if ($typeId <= 0 || $setId <= 0) {
-                    continue;
-                }
-                $this->directSetsCache[$typeId][$setId] = $setId;
-                $result[$setId] = $setId;
-            }
-        }
-
-        return array_values($result);
+        return array_map('intval', SafeMySQL::gi()->getCol(
+            'SELECT DISTINCT set_id FROM ?n WHERE type_id IN (?a) ORDER BY set_id',
+            Constants::CATEGORY_TYPE_TO_PROPERTY_SET_TABLE,
+            $typeIds
+        ));
     }
 
     public function getCategoriesTypeSetsData(mixed $typeIds): array {
         $typeIds = $this->normalizeIntegerIds($typeIds);
-        if (empty($typeIds)) {
-            return [];
-        }
-
-        $setIds = [];
-        foreach ($typeIds as $typeId) {
-            if (isset($this->effectiveSetsCache[$typeId])) {
-                foreach ($this->effectiveSetsCache[$typeId] as $setId) {
-                    $setIds[$setId] = $setId;
-                }
-                continue;
-            }
-            $lineageTypeIds = array_values(array_unique(array_merge(
-                [$typeId],
-                $this->getAllTypeParentsIds($typeId)
-            )));
-            $this->effectiveSetsCache[$typeId] = [];
-            foreach ($this->getDirectCategoriesTypeSetsData($lineageTypeIds) as $setId) {
-                $this->effectiveSetsCache[$typeId][$setId] = $setId;
-                $setIds[$setId] = $setId;
-            }
-        }
-
-        return array_values($setIds);
+        return $this->getDirectCategoriesTypeSetsData(array_merge($typeIds, $this->getRelatedTypeIds($typeIds, false)));
     }
 
     /**
@@ -439,42 +372,40 @@ class ModelCategoriesTypes {
      * @param int|array $set_ids Идентификаторы наборов свойств для связывания с указанным типом категории
      */
     public function updateCategoriesTypeSetsData(int $type_id, mixed $set_ids): OperationResult {
-        $set_ids = $this->normalizeIntegerIds($set_ids);
-        $allTypeChildrenIds = $this->getAllTypeChildrensIds($type_id);
-        $allTypeChildrenIds[] = $type_id;
-        $allTypeChildrenIds = array_values(array_unique(array_map('intval', $allTypeChildrenIds)));
-
-        $this->invalidateTypeSetCaches($allTypeChildrenIds);
-
-        if (!$this->deleteCategoriesTypeSetsData([$type_id])) {
-            return OperationResult::failure('Не удалось обновить связи типа категории с наборами', 'category_type_set_links_reset_failed', [
-                'type_id' => $type_id,
-            ]);
-        }
-        $sql = "INSERT INTO ?n SET ?u";
-        foreach ($set_ids as $set_id) {
-            $data = ['type_id' => $type_id, 'set_id' => $set_id];
-            $result = SafeMySQL::gi()->query($sql, Constants::CATEGORY_TYPE_TO_PROPERTY_SET_TABLE, $data);
-            if (!$result) {
-                Logger::error('category_types', 'Не удалось связать тип категории с набором', [
-                    'type_id' => $type_id,
-                    'set_id' => $set_id,
-                    'sql' => SafeMySQL::gi()->lastQuery(),
-                ]);
-                return OperationResult::failure('Не удалось связать тип категории с набором', 'category_type_set_link_insert_failed', [
-                    'type_id' => $type_id,
-                    'set_id' => $set_id,
-                ]);
+        return ContentWriteTransaction::run(function () use ($type_id, $set_ids): OperationResult {
+            if (!$this->lockType($type_id)) {
+                return OperationResult::validation('Тип категории не найден', ['type_id' => $type_id]);
             }
-        }
+            $setIds = $this->normalizeIntegerIds($set_ids);
+            $this->replaceDirectSetLinks($type_id, $setIds);
+            $affected = $this->dispatchTypeChange($type_id);
+            return OperationResult::success(['type_id' => $type_id, 'set_ids' => $setIds, 'affected_type_ids' => $affected], '', 'updated');
+        });
+    }
 
-        $effectiveSetIds = $this->getCategoriesTypeSetsData($allTypeChildrenIds);
-        Hook::run('postUpdateCategoriesTypeSetsData', $type_id, $effectiveSetIds, $allTypeChildrenIds);
-        return OperationResult::success([
-            'type_id' => $type_id,
-            'set_ids' => $set_ids,
-            'affected_type_ids' => $allTypeChildrenIds,
-        ], '', 'updated');
+    private function lockType(int $typeId): bool {
+        return (bool) SafeMySQL::gi()->getOne('SELECT type_id FROM ?n WHERE type_id = ?i FOR UPDATE', Constants::CATEGORIES_TYPES_TABLE, $typeId);
+    }
+
+    private function replaceDirectSetLinks(int $typeId, array $setIds): bool {
+        $db = SafeMySQL::gi();
+        $current = $this->getDirectCategoriesTypeSetsData($typeId);
+        $setIds = $this->normalizeIntegerIds($setIds);
+        $added = array_diff($setIds, $current);
+        $removed = array_diff($current, $setIds);
+        if ($removed) {
+            $db->query('DELETE FROM ?n WHERE type_id = ?i AND set_id IN (?a)', Constants::CATEGORY_TYPE_TO_PROPERTY_SET_TABLE, $typeId, $removed);
+        }
+        foreach ($added as $setId) {
+            $db->query('INSERT INTO ?n SET type_id = ?i, set_id = ?i', Constants::CATEGORY_TYPE_TO_PROPERTY_SET_TABLE, $typeId, $setId);
+        }
+        return $added || $removed;
+    }
+
+    private function dispatchTypeChange(int $typeId): array {
+        $affected = array_merge([$typeId], $this->getAllTypeChildrensIds($typeId));
+        Hook::run('postUpdateCategoriesTypeSetsData', $typeId, $this->getCategoriesTypeSetsData($affected), $affected);
+        return $affected;
     }
 
     /**
@@ -484,19 +415,23 @@ class ModelCategoriesTypes {
      * @return void
      */
     public function deleteCategoriesTypeSetsData(mixed $type_ids, mixed $set_ids = false): bool {
-        $add_query = '';
-        if (!is_array($type_ids)) {
-            $type_ids = [$type_ids];
-        }
-        $this->invalidateTypeSetCaches($type_ids);
-        if ($set_ids) {
-            if (is_array($set_ids)) {
-                $set_ids = implode(',', $set_ids);
+        $typeIds = $this->normalizeIntegerIds($type_ids);
+        $setIds = $this->normalizeIntegerIds($set_ids);
+        sort($typeIds);
+        $result = ContentWriteTransaction::run(function () use ($typeIds, $setIds, $set_ids): OperationResult {
+            foreach ($typeIds as $typeId) {
+                if (!$this->lockType($typeId)) {
+                    continue;
+                }
+                $current = $this->getDirectCategoriesTypeSetsData($typeId);
+                $remaining = !$set_ids ? [] : array_diff($current, $setIds);
+                if ($this->replaceDirectSetLinks($typeId, $remaining)) {
+                    $this->dispatchTypeChange($typeId);
+                }
             }
-            $add_query = ' AND set_id IN (' . $set_ids . ')';
-        }
-        $sql_delete = "DELETE FROM ?n WHERE type_id IN (?a)" . $add_query;
-        return SafeMySQL::gi()->query($sql_delete, Constants::CATEGORY_TYPE_TO_PROPERTY_SET_TABLE, $type_ids);
+            return OperationResult::success();
+        });
+        return $result->isSuccess();
     }
 
     /**
@@ -506,11 +441,15 @@ class ModelCategoriesTypes {
      * @return array Массив идентификаторов категорий, соответствующих заданным типам и языку
      */
     public function getAllCategoriesByType(int|array $typeIds, $languageCode = ENV_DEF_LANG): array {
-        if (!is_array($typeIds)) {
-            $typeIds = [$typeIds];
+        $typeIds = $this->normalizeIntegerIds($typeIds);
+        if (!$typeIds) {
+            return [];
         }
-        $sql = 'SELECT category_id FROM ?n WHERE type_id IN (?a) AND language_code = ?s';
-        return SafeMySQL::gi()->getCol($sql, Constants::CATEGORIES_TABLE, $typeIds, $languageCode);
+        $sql = 'SELECT category_id FROM ?n WHERE type_id IN (?a)';
+        $db = SafeMySQL::gi();
+        return $languageCode === null
+            ? $db->getCol($sql, Constants::CATEGORIES_TABLE, $typeIds)
+            : $db->getCol($sql . ' AND language_code = ?s', Constants::CATEGORIES_TABLE, $typeIds, $languageCode);
     }
 
     /**
@@ -620,18 +559,7 @@ class ModelCategoriesTypes {
             return [];
         }
 
-        $typeIds = [];
-        foreach ($directTypeIds as $typeId) {
-            $typeIds[$typeId] = $typeId;
-            foreach ($this->getAllTypeChildrensIds($typeId) as $childTypeId) {
-                $childTypeId = (int) $childTypeId;
-                if ($childTypeId > 0) {
-                    $typeIds[$childTypeId] = $childTypeId;
-                }
-            }
-        }
-
-        return array_values($typeIds);
+        return array_merge($directTypeIds, $this->getRelatedTypeIds($directTypeIds, true));
     }
 
     private function normalizeIntegerIds(mixed $ids): array {
@@ -643,25 +571,5 @@ class ModelCategoriesTypes {
             array_map('intval', $ids),
             static fn(int $id): bool => $id > 0
         )));
-    }
-
-    private function invalidateTypeSetCaches(mixed $typeIds = []): void {
-        $typeIds = $this->normalizeIntegerIds($typeIds);
-        if (empty($typeIds)) {
-            $this->directSetsCache = [];
-            $this->effectiveSetsCache = [];
-            $this->parentIdsCache = [];
-            $this->childrenIdsCache = [];
-            return;
-        }
-
-        foreach ($typeIds as $typeId) {
-            unset(
-                $this->directSetsCache[$typeId],
-                $this->effectiveSetsCache[$typeId],
-                $this->parentIdsCache[$typeId],
-                $this->childrenIdsCache[$typeId]
-            );
-        }
     }
 }

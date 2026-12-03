@@ -46,8 +46,7 @@ final class ProductLifecycleStructureService {
             $propertyIdsByCode[$definition['code']] = $propertyId;
         }
 
-        $modelProperties->deletePreviousProperties($setId);
-        $linkResult = $modelProperties->addPropertiesToSet($setId, $propertyIds);
+        $linkResult = $modelProperties->replacePropertySetMembers($setId, $propertyIds);
         if ($linkResult->isFailure()) {
             throw new \RuntimeException($linkResult->getMessage('Не удалось связать lifecycle-набор со свойствами.'));
         }

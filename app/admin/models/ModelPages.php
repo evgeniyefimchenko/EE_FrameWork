@@ -2,6 +2,7 @@
 
 use classes\plugins\SafeMySQL;
 use classes\system\Constants;
+use classes\system\ContentWriteTransaction;
 use classes\system\EntitySlugService;
 use classes\system\EntityTranslationService;
 use classes\system\SysClass;
@@ -235,6 +236,10 @@ class ModelPages {
      * @return int|bool Р’РѕР·РІСЂР°С‰Р°РµС‚ РёРґРµРЅС‚РёС„РёРєР°С‚РѕСЂ РѕР±РЅРѕРІР»РµРЅРЅРѕР№ СЃС‚СЂР°РЅРёС†С‹ РІ СЃР»СѓС‡Р°Рµ СѓСЃРїРµС…Р°, РёР»Рё false РІ СЃР»СѓС‡Р°Рµ РѕС€РёР±РєРё
      */
     public function updatePageData($pageData = [], $language_code = ENV_DEF_LANG): OperationResult {
+        return ContentWriteTransaction::run(fn() => $this->savePageData($pageData, $language_code));
+    }
+
+    private function savePageData($pageData, $language_code): OperationResult {
         try {
             $forceRegenerateSlug = !empty($pageData['regenerate_slug']) || !empty($pageData['_regenerate_slug']);
             $urlPolicyId = (int) ($pageData['url_policy_id'] ?? 0);
@@ -325,7 +330,7 @@ class ModelPages {
                 }
                 $pageId = $pageData['page_id'];
                 $oldPageRow = SafeMySQL::gi()->getRow(
-                    'SELECT category_id, parent_page_id, language_code, slug, route_path, title, short_description, description, status, search_enabled, search_scope_mask FROM ?n WHERE page_id = ?i LIMIT 1',
+                    'SELECT category_id, parent_page_id, language_code, slug, route_path, title, short_description, description, status, search_enabled, search_scope_mask FROM ?n WHERE page_id = ?i LIMIT 1 FOR UPDATE',
                     Constants::PAGES_TABLE,
                     $pageId
                 ) ?: null;
@@ -369,6 +374,9 @@ class ModelPages {
 
             if ($method === 'update' && $oldCategoryId !== null && $oldCategoryId !== (int) $pageData['category_id']) {
                 $pageData['old_category_id'] = $oldCategoryId;
+                if (($oldPageRow['language_code'] ?? '') === $pageData['language_code']) {
+                    $this->moveInheritedPageCategories((int) $pageId, $oldCategoryId, (int) $pageData['category_id'], $pageData['language_code']);
+                }
             }
             if ($method === 'update' && is_array($oldPageRow)) {
                 $pageData['old_parent_page_id'] = $oldPageRow['parent_page_id'] ?? null;
@@ -390,6 +398,28 @@ class ModelPages {
         }
     }
 
+    private function moveInheritedPageCategories(int $pageId, int $oldCategory, int $newCategory, string $language): void {
+        $db = SafeMySQL::gi();
+        $parents = [$pageId];
+        while ($parents) {
+            $children = $db->getAll(
+                'SELECT * FROM ?n WHERE parent_page_id IN (?a) AND category_id = ?i AND language_code = ?s ORDER BY page_id FOR UPDATE',
+                Constants::PAGES_TABLE, $parents, $oldCategory, $language
+            );
+            $parents = array_column($children, 'page_id');
+            foreach ($children as $before) {
+                $id = (int) $before['page_id'];
+                $after = $before;
+                $after['category_id'] = $newCategory;
+                $after['slug'] = EntitySlugService::generatePageSlug($after + ['preserve_existing_slug' => true], $id);
+                $db->query('UPDATE ?n SET category_id = ?i, slug = ?s WHERE page_id = ?i', Constants::PAGES_TABLE, $newCategory, $after['slug'], $id);
+                $after['old_category_id'] = $oldCategory;
+                $after['_hook_before'] = $before;
+                Hook::run('afterUpdatePageData', (int) $after['page_id'], $after, 'update');
+            }
+        }
+    }
+
     /**
      * РџСЂРѕРІРµСЂСЏРµС‚, РјРѕР¶РЅРѕ Р»Рё РЅР°Р·РЅР°С‡РёС‚СЊ СЂРѕРґРёС‚РµР»СЏ ancestorPageId РґР»СЏ СЃС‚СЂР°РЅРёС†С‹ pageId
      * @param int $ancestorPageId РРґРµРЅС‚РёС„РёРєР°С‚РѕСЂ РїСЂРµРґРїРѕР»Р°РіР°РµРјРѕРіРѕ СЂРѕРґРёС‚РµР»СЏ
@@ -397,42 +427,16 @@ class ModelPages {
      * @return bool Р’РѕР·РІСЂР°С‰Р°РµС‚ true, РµСЃР»Рё РЅР°Р·РЅР°С‡РµРЅРёРµ РЅРµРІРѕР·РјРѕР¶РЅРѕ (РµСЃС‚СЊ С†РёРєР»РёС‡РµСЃРєР°СЏ Р·Р°РІРёСЃРёРјРѕСЃС‚СЊ), РёРЅР°С‡Рµ false
      */
     private function isAncestorPage($ancestorPageId, $pageId) {
-        if ($ancestorPageId === null || $pageId === null) {
-            return false;
-        }
-        $currentParentId = $ancestorPageId;
-        while ($currentParentId !== null) {
-            if ($currentParentId == $pageId) {
+        $currentId = (int) $ancestorPageId;
+        $visited = [(int) $pageId => true];
+        while ($currentId > 0) {
+            if (isset($visited[$currentId])) {
                 return true;
             }
-            $currentParentId = SafeMySQL::gi()->getOne('SELECT parent_page_id FROM ?n WHERE page_id = ?i', Constants::PAGES_TABLE, $currentParentId);
-        }
-        $descendants = $this->getDescendants($ancestorPageId);
-        if (in_array($pageId, $descendants, true)) {
-            return true;
+            $visited[$currentId] = true;
+            $currentId = (int) SafeMySQL::gi()->getOne('SELECT parent_page_id FROM ?n WHERE page_id = ?i', Constants::PAGES_TABLE, $currentId);
         }
         return false;
-    }
-
-    /**
-     * Р’РѕР·РІСЂР°С‰Р°РµС‚ РјР°СЃСЃРёРІ РІСЃРµС… РїРѕС‚РѕРјРєРѕРІ РґР»СЏ Р·Р°РґР°РЅРЅРѕР№ СЃС‚СЂР°РЅРёС†С‹
-     * @param int $pageId РРґРµРЅС‚РёС„РёРєР°С‚РѕСЂ СЃС‚СЂР°РЅРёС†С‹, РґР»СЏ РєРѕС‚РѕСЂРѕР№ РёС‰РµРј РїРѕС‚РѕРјРєРѕРІ
-     * @return array РњР°СЃСЃРёРІ РёРґРµРЅС‚РёС„РёРєР°С‚РѕСЂРѕРІ РїРѕС‚РѕРјРєРѕРІ
-     */
-    private function getDescendants($pageId) {
-        $descendants = [];
-        $queue = [$pageId];
-        while (!empty($queue)) {
-            $currentId = array_shift($queue);
-            $children = SafeMySQL::gi()->getCol('SELECT page_id FROM ?n WHERE parent_page_id = ?i', Constants::PAGES_TABLE, $currentId);
-            foreach ($children as $childId) {
-                if (!in_array($childId, $descendants, true)) {
-                    $descendants[] = $childId;
-                    $queue[] = $childId;
-                }
-            }
-        }
-        return $descendants;
     }
 
     /**

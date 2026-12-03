@@ -2,6 +2,7 @@
 
 use classes\plugins\SafeMySQL;
 use classes\system\Constants;
+use classes\system\ContentWriteTransaction;
 use classes\system\SysClass;
 use classes\system\Hook;
 use classes\system\Logger;
@@ -168,7 +169,7 @@ class ModelProperties {
      * @param string $languageCode РљРѕРґ СЏР·С‹РєР° РїРѕ СЃС‚Р°РЅРґР°СЂС‚Сѓ ISO 3166-2. РџРѕ СѓРјРѕР»С‡Р°РЅРёСЋ РёСЃРїРѕР»СЊР·СѓРµС‚СЃСЏ Р·РЅР°С‡РµРЅРёРµ РёР· РєРѕРЅСЃС‚Р°РЅС‚С‹ ENV_DEF_LANG
      * @return int|bool ID РѕР±РЅРѕРІР»РµРЅРЅРѕРіРѕ СЃРІРѕР№СЃС‚РІР° РёР»Рё false РІ СЃР»СѓС‡Р°Рµ РЅРµСѓРґР°С‡Рё
      */
-    public function updatePropertyData(array $propertyData = [], string $languageCode = ENV_DEF_LANG): OperationResult {
+    public function updatePropertyData(array $propertyData = [], string $languageCode = ENV_DEF_LANG, int $requestedBy = 0): OperationResult {
         $hasSearchDefaultControl = array_key_exists('search_enabled_default', $propertyData);
         $normalizedSearchEnabledDefault = $hasSearchDefaultControl
             ? (!empty($propertyData['search_enabled_default']) && !in_array((string) $propertyData['search_enabled_default'], ['0', 'false', 'off'], true) ? 1 : 0)
@@ -177,6 +178,7 @@ class ModelProperties {
         if ($hasSearchDefaultControl) {
             $propertyData['search_enabled_default'] = $normalizedSearchEnabledDefault;
         }
+        $propertyData['default_values'] ??= [];
         if (is_array($propertyData['default_values'])) {
             $propertyData['default_values'] = json_encode($propertyData['default_values'], JSON_UNESCAPED_UNICODE);
         } elseif (!SysClass::ee_isValidJson($propertyData['default_values'])) {
@@ -195,22 +197,9 @@ class ModelProperties {
             return OperationResult::validation('Не указаны обязательные поля свойства: name или type_id', $propertyData);
         }
         if (!empty($propertyData['property_id'])) {
-            $propertyId = $propertyData['property_id'];
-            unset($propertyData['property_id']); // РЈРґР°Р»СЏРµРј property_id РёР· РјР°СЃСЃРёРІР° РґР°РЅРЅС‹С…, С‡С‚РѕР±С‹ РёР·Р±РµР¶Р°С‚СЊ РµРіРѕ РѕР±РЅРѕРІР»РµРЅРёРµ
-            $sql = "UPDATE ?n SET ?u WHERE property_id = ?i";
-            $result = SafeMySQL::gi()->query($sql, Constants::PROPERTIES_TABLE, $propertyData, $propertyId);
-            if (!$result) {
-                Logger::error('property', 'Ошибка обновления свойства', ['property_data' => $propertyData, 'query' => SafeMySQL::gi()->lastQuery()], [
-                    'initiator' => __FUNCTION__,
-                ]);
-                return OperationResult::failure('Ошибка обновления свойства', 'property_update_error', ['property_data' => $propertyData]);
-            }
-            $propertyData['property_id'] = (int) $propertyId;
-            Hook::run('afterUpdatePropertyData', (int) $propertyId, $propertyData, 'updated');
-            return OperationResult::success((int) $propertyId, '', 'updated');
-        } else {
-            unset($propertyData['property_id']);
+            return $this->updateExistingDefinition($propertyData, false, $requestedBy);
         }
+        unset($propertyData['property_id']);
         // РџСЂРѕРІРµСЂСЏРµРј СѓРЅРёРєР°Р»СЊРЅРѕСЃС‚СЊ РёРјРµРЅРё РІ СЂР°РјРєР°С… РѕРґРЅРѕРіРѕ С‚РёРїР° Рё СЏР·С‹РєР°
         $existingProperty = SafeMySQL::gi()->getRow(
             "SELECT property_id FROM ?n WHERE name = ?s AND type_id = ?i AND language_code = ?s",
@@ -322,6 +311,54 @@ class ModelProperties {
         return $typeData;
     }
 
+    private function updateExistingDefinition(array $data, bool $isType, int $requestedBy): OperationResult {
+        $table = $isType ? Constants::PROPERTY_TYPES_TABLE : Constants::PROPERTIES_TABLE;
+        $key = $isType ? 'type_id' : 'property_id';
+        $id = (int) $data[$key];
+        unset($data[$key], $data['schema_version']);
+        return ContentWriteTransaction::run(function () use ($data, $isType, $requestedBy, $table, $key, $id): OperationResult {
+            $db = SafeMySQL::gi();
+            $read = static function () use ($db, $isType, $table, $key, $id, $data) {
+                if ($isType) {
+                    return $db->getRow('SELECT * FROM ?n WHERE ?n = ?i AND language_code = ?s FOR UPDATE',
+                        $table, $key, $id, $data['language_code']);
+                }
+                return $db->getRow('SELECT p.*, t.fields FROM ?n p JOIN ?n t ON t.type_id = p.type_id
+                    WHERE p.property_id = ?i AND p.language_code = ?s FOR UPDATE',
+                    $table, Constants::PROPERTY_TYPES_TABLE, $id, $data['language_code']);
+            };
+            $before = $read();
+            if (!$before) {
+                return OperationResult::validation('Property definition does not exist in this language.', [$key => $id]);
+            }
+            $db->query('UPDATE ?n SET ?u WHERE ?n = ?i', $table, $data, $key, $id);
+            $after = $read();
+            if (!$isType) {
+                Hook::run('afterUpdatePropertyData', $id, $data + [$key => $id], 'updated');
+            }
+            $schemaKeys = $isType ? ['fields'] : ['type_id', 'default_values', 'entity_type', 'is_multiple', 'is_required'];
+            foreach ($schemaKeys as $field) {
+                if ($before[$field] === $after[$field]) {
+                    continue;
+                }
+                $lifecycle = SysClass::getModelObject('admin', 'm_property_lifecycle');
+                if (!$lifecycle) {
+                    return OperationResult::failure('Property lifecycle model unavailable.', 'lifecycle_unavailable');
+                }
+                $options = ['requested_by' => $requestedBy];
+                $sync = $isType
+                    ? $lifecycle->dispatchPropertyTypeRebuild($id, $before, $after, $options)
+                    : $lifecycle->dispatchPropertyRebuild($id, $before, $after, $options);
+                if (($sync['success'] ?? true) === false || !empty($sync['errors'])) {
+                    return OperationResult::failure($sync['message'] ?? implode(', ', $sync['errors'] ?? []),
+                        'lifecycle_failed', ['lifecycle' => $sync]);
+                }
+                return OperationResult::success($id, '', 'updated', ['lifecycle' => $sync]);
+            }
+            return OperationResult::success($id, '', 'updated');
+        });
+    }
+
     private function getPropertyTypeDisplayOrderSql(): string {
         return "CASE pt.fields
             WHEN '[\"text\"]' THEN 10
@@ -379,28 +416,25 @@ class ModelProperties {
      * @param string $languageCode РљРѕРґ СЏР·С‹РєР° РїРѕ СЃС‚Р°РЅРґР°СЂС‚Сѓ ISO 3166-2. РџРѕ СѓРјРѕР»С‡Р°РЅРёСЋ РёСЃРїРѕР»СЊР·СѓРµС‚СЃСЏ Р·РЅР°С‡РµРЅРёРµ РёР· РєРѕРЅСЃС‚Р°РЅС‚С‹ ENV_DEF_LANG
      * @return int|bool ID РѕР±РЅРѕРІР»РµРЅРЅРѕРіРѕ С‚РёРїР° СЃРІРѕР№СЃС‚РІР° РёР»Рё false РІ СЃР»СѓС‡Р°Рµ РЅРµСѓРґР°С‡Рё
      */
-    public function updatePropertyTypeData(array $propertyTypeData = [], string $languageCode = ENV_DEF_LANG): OperationResult {
+    public function updatePropertyTypeData(array $propertyTypeData = [], string $languageCode = ENV_DEF_LANG, int $requestedBy = 0): OperationResult {
         $propertyTypeData = SafeMySQL::gi()->filterArray($propertyTypeData, self::PROPERTY_TYPE_WRITE_FIELDS);
+        if (isset($propertyTypeData['fields']) || empty($propertyTypeData['type_id'])) {
+            if (!PropertyFieldContract::normalizeTypeFields($propertyTypeData['fields'] ?? [])) {
+                return OperationResult::validation('At least one supported property field is required.');
+            }
+            if (is_array($propertyTypeData['fields'])) {
+                $propertyTypeData['fields'] = json_encode($propertyTypeData['fields'], JSON_THROW_ON_ERROR | JSON_UNESCAPED_UNICODE);
+            }
+        }
         $propertyTypeData = array_map('trim', $propertyTypeData);
         $propertyTypeData['language_code'] = $languageCode;  // РґРѕР±Р°РІР»РµРЅРѕ
         if (empty($propertyTypeData['name'])) {
             return OperationResult::validation('Не указано имя типа свойства', $propertyTypeData);
         }
-        if (!empty($propertyTypeData['type_id']) && $propertyTypeData['type_id'] != 0) {
-            $typeId = $propertyTypeData['type_id'];
-            unset($propertyTypeData['type_id']); // РЈРґР°Р»СЏРµРј type_id РёР· РјР°СЃСЃРёРІР° РґР°РЅРЅС‹С…, С‡С‚РѕР±С‹ РёР·Р±РµР¶Р°С‚СЊ РµРіРѕ РѕР±РЅРѕРІР»РµРЅРёРµ
-            $sql = "UPDATE ?n SET ?u WHERE type_id = ?i";
-            $result = SafeMySQL::gi()->query($sql, Constants::PROPERTY_TYPES_TABLE, $propertyTypeData, $typeId);
-            if (!$result) {
-                Logger::error('property_type', 'Ошибка обновления типа свойства', ['property_type_data' => $propertyTypeData, 'query' => SafeMySQL::gi()->lastQuery()], [
-                    'initiator' => __FUNCTION__,
-                ]);
-                return OperationResult::failure('Ошибка обновления типа свойства', 'property_type_update_error', ['property_type_data' => $propertyTypeData]);
-            }
-            return OperationResult::success((int) $typeId, '', 'updated');
-        } else {
-            unset($propertyTypeData['type_id']);
+        if (!empty($propertyTypeData['type_id'])) {
+            return $this->updateExistingDefinition($propertyTypeData, true, $requestedBy);
         }
+        unset($propertyTypeData['type_id']);
         // РџСЂРѕРІРµСЂСЏРµРј СѓРЅРёРєР°Р»СЊРЅРѕСЃС‚СЊ РёРјРµРЅРё РІ СЂР°РјРєР°С… РѕРґРЅРѕРіРѕ СЏР·С‹РєР°
         $existingType = SafeMySQL::gi()->getRow(
                 "SELECT type_id FROM ?n WHERE name = ?s AND language_code = ?s",
@@ -665,25 +699,57 @@ class ModelProperties {
      * @param array $selectedProperties РњР°СЃСЃРёРІ СЃ ID СЃРІРѕР№СЃС‚РІ
      */
     public function addPropertiesToSet(int $setId, array $selectedProperties): OperationResult {
-        if (empty($selectedProperties)) {
-            return OperationResult::success(['set_id' => $setId, 'property_ids' => []], '', 'noop');
-        }
-        foreach ($selectedProperties as $propertyId) {
-            $insertQuery = "INSERT INTO ?n (set_id, property_id) VALUES (?i, ?i)";
-            $result = SafeMySQL::gi()->query($insertQuery, Constants::PROPERTY_SET_TO_PROPERTIES_TABLE, $setId, $propertyId);
-            if (!$result) {
-                Logger::error('property_sets', 'Не удалось добавить свойство в набор', [
-                    'set_id' => $setId,
-                    'property_id' => $propertyId,
-                    'sql' => SafeMySQL::gi()->lastQuery(),
-                ]);
-                return OperationResult::failure('Не удалось добавить свойство в набор', 'property_set_link_insert_failed', [
-                    'set_id' => $setId,
-                    'property_id' => $propertyId,
-                ]);
+        return $this->changeSetMembers($setId, $selectedProperties, 'add');
+    }
+
+    public function replacePropertySetMembers(int $setId, array $propertyIds, array $options = []): OperationResult {
+        return $this->changeSetMembers($setId, $propertyIds, 'replace', $options);
+    }
+
+    private function changeSetMembers(int $setId, array $ids, string $mode, array $options = []): OperationResult {
+        $requested = [];
+        foreach ($ids as $id) {
+            if (filter_var($id, FILTER_VALIDATE_INT, ['options' => ['min_range' => 1]]) === false) {
+                return OperationResult::validation('Invalid property ID.');
             }
+            $requested[(int) $id] = (int) $id;
         }
-        return OperationResult::success(['set_id' => $setId, 'property_ids' => array_values($selectedProperties)], '', 'linked');
+
+        return \classes\system\ContentWriteTransaction::run(function () use ($setId, $requested, $mode, $options): OperationResult {
+            $db = SafeMySQL::gi();
+            if (!$db->getOne('SELECT set_id FROM ?n WHERE set_id = ?i FOR UPDATE', Constants::PROPERTY_SETS_TABLE, $setId)) {
+                return OperationResult::validation('Property set not found.');
+            }
+            $table = Constants::PROPERTY_SET_TO_PROPERTIES_TABLE;
+            $existing = $db->getCol('SELECT property_id FROM ?n WHERE set_id = ?i FOR UPDATE', $table, $setId);
+            $add = $mode === 'remove' ? [] : array_values(array_diff($requested, $existing));
+            $remove = match ($mode) {
+                'replace' => array_values(array_diff($existing, $requested)),
+                'remove' => array_values(array_intersect($requested, $existing)),
+                default => [],
+            };
+            $data = ['set_id' => $setId, 'property_ids' => array_values($requested), 'added' => $add, 'removed' => $remove];
+            if (!$add && !$remove) {
+                return OperationResult::success($data, '', 'noop');
+            }
+            if ($remove) {
+                $db->query('DELETE FROM ?n WHERE set_id = ?i AND property_id IN (?a)', $table, $setId, $remove);
+            }
+            foreach ($add as $propertyId) {
+                $db->query('INSERT INTO ?n (set_id, property_id) VALUES (?i, ?i)', $table, $setId, $propertyId);
+            }
+            $lifecycle = SysClass::getModelObject('admin', 'm_property_lifecycle');
+            if (!$lifecycle) {
+                return OperationResult::failure('Property lifecycle model unavailable.');
+            }
+            $sync = $lifecycle->dispatchPropertySetSync($setId, $add, $remove, $options);
+            if (empty($sync['success'])) {
+                return OperationResult::failure(implode(', ', $sync['errors'] ?? ['property_set_sync_failed']), 'property_set_sync_failed');
+            }
+            Hook::run('afterUpdatePropertySetComposition', $setId, $add, $remove, true);
+            $data['lifecycle'] = $sync;
+            return OperationResult::success($data, '', match ($mode) { 'add' => 'linked', 'remove' => 'unlinked', default => 'updated' });
+        });
     }
 
     /**
@@ -774,14 +840,14 @@ class ModelProperties {
      * @param string $languageCode РљРѕРґ СЏР·С‹РєР° РґР»СЏ РґР°РЅРЅС‹С… СЃРІРѕР№СЃС‚РІР°, РїРѕ СѓРјРѕР»С‡Р°РЅРёСЋ 'RU'
      * @return mixed Р’РѕР·РІСЂР°С‰Р°РµС‚ РёРґРµРЅС‚РёС„РёРєР°С‚РѕСЂ Р·Р°РїРёСЃРё РІ СЃР»СѓС‡Р°Рµ СѓСЃРїРµС…Р° РёР»Рё false РІ СЃР»СѓС‡Р°Рµ РѕС€РёР±РєРё
      */
-    public function updatePropertiesValueEntities(array $propertyData = [], string $languageCode = ENV_DEF_LANG): OperationResult {
+    public function updatePropertiesValueEntities(array $propertyData = [], string $languageCode = ENV_DEF_LANG, bool $onlyIfMissing = false): OperationResult {
         $db = SafeMySQL::gi();
         if ($db->getOne('SELECT @@session.in_transaction')) {
-            return $this->writePropertyValue($propertyData, $languageCode);
+            return $this->writePropertyValue($propertyData, $languageCode, $onlyIfMissing);
         }
         $db->query('START TRANSACTION');
         try {
-            $result = $this->writePropertyValue($propertyData, $languageCode);
+            $result = $this->writePropertyValue($propertyData, $languageCode, $onlyIfMissing);
             $db->query($result->isSuccess() ? 'COMMIT' : 'ROLLBACK');
             return $result;
         } catch (\Throwable $e) {
@@ -790,12 +856,12 @@ class ModelProperties {
         }
     }
 
-    private function writePropertyValue(array $propertyData, string $languageCode): OperationResult {
-        $propertyData['property_values'] = !empty($propertyData['fields']) ? $propertyData['fields'] : (!empty($propertyData['property_values']) ? $propertyData['property_values'] : false);
+    private function writePropertyValue(array $propertyData, string $languageCode, bool $onlyIfMissing): OperationResult {
+        $propertyData['property_values'] = !empty($propertyData['fields']) ? $propertyData['fields'] : ($propertyData['property_values'] ?? null);
         $propertyData = SafeMySQL::gi()->filterArray($propertyData, self::PROPERTY_VALUE_WRITE_FIELDS);
         $propertyData = SysClass::ee_trimArrayValues($propertyData);
         $propertyData['language_code'] = $languageCode;
-        if (empty($propertyData['entity_id']) || empty($propertyData['property_id']) || empty($propertyData['entity_type']) || empty($propertyData['property_values']) || empty($propertyData['set_id'])) {
+        if (empty($propertyData['entity_id']) || empty($propertyData['property_id']) || empty($propertyData['entity_type']) || (!$onlyIfMissing && empty($propertyData['property_values'])) || empty($propertyData['set_id'])) {
             return OperationResult::validation('Не переданы обязательные поля для сохранения значения свойства', $propertyData);
         }
         $propertyId = (int) $propertyData['property_id'];
@@ -828,8 +894,11 @@ class ModelProperties {
             return OperationResult::validation('Значение свойства не принадлежит указанному объекту, набору или языку.');
         }
         unset($propertyData['value_id']);
+        if ($onlyIfMissing && $existingValueRow) {
+            return OperationResult::success($valueId, '', 'noop');
+        }
         $propertyData['property_values'] = PropertyFieldContract::normalizeValueFieldsForStorage(
-            $propertyData['property_values'],
+            $propertyData['property_values'] ?? [],
             $propertyRow['default_values'] ?? [],
             $propertyRow['type_fields'] ?? [],
             $propertyRow,
@@ -887,7 +956,8 @@ class ModelProperties {
         if ($languageCode === '') {
             $languageCode = strtoupper((string) ENV_DEF_LANG);
         }
-        $typeId = $objectModelCategories->getCategoryTypeId((int) ($entityData['category_id'] ?? 0), $languageCode);
+        $categoryId = $entityType === 'category' ? $entityId : (int) ($entityData['category_id'] ?? 0);
+        $typeId = $objectModelCategories->getCategoryTypeId($categoryId, $languageCode);
         $setIds = $objectModelCategoriesTypes->getCategoriesTypeSetsData($typeId);
         foreach ($setIds as $setId) {
             $setData = $this->getPropertySetData($setId, $languageCode);
@@ -900,7 +970,10 @@ class ModelProperties {
                         'set_id' => $setId,
                         'property_values' => $property['default_values']
                     ];
-                    $this->updatePropertiesValueEntities($propertyData, $languageCode);
+                    $result = $this->updatePropertiesValueEntities($propertyData, $languageCode, true);
+                    if ($result->isFailure()) {
+                        throw new \RuntimeException($result->getMessage());
+                    }
                 }
             }
         }
@@ -912,26 +985,6 @@ class ModelProperties {
      * @param array $propertyIds  РњР°СЃСЃРёРІ ID СЃРІРѕР№СЃС‚РІ РґР»СЏ СѓРґР°Р»РµРЅРёСЏ РёР· РЅР°Р±РѕСЂР°
      */
     public function deletePropertiesFromSet(int $setId, array $propertyIds): OperationResult {
-        if (empty($propertyIds)) {
-            return OperationResult::success(['set_id' => $setId, 'property_ids' => []], '', 'noop');
-        }
-        $result = SafeMySQL::gi()->query(
-            "DELETE FROM ?n WHERE set_id = ?i AND property_id IN (?a)",
-            Constants::PROPERTY_SET_TO_PROPERTIES_TABLE,
-            $setId,
-            $propertyIds
-        );
-        if (!$result) {
-            Logger::error('property_sets', 'Не удалось удалить свойства из набора', [
-                'set_id' => $setId,
-                'property_ids' => $propertyIds,
-                'sql' => SafeMySQL::gi()->lastQuery(),
-            ]);
-            return OperationResult::failure('Не удалось удалить свойства из набора', 'property_set_link_delete_failed', [
-                'set_id' => $setId,
-                'property_ids' => $propertyIds,
-            ]);
-        }
-        return OperationResult::success(['set_id' => $setId, 'property_ids' => array_values($propertyIds)], '', 'unlinked');
+        return $this->changeSetMembers($setId, $propertyIds, 'remove');
     }
 }

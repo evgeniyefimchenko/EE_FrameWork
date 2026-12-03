@@ -2,6 +2,7 @@
 
 use classes\plugins\SafeMySQL;
 use classes\system\Constants;
+use classes\system\ContentWriteTransaction;
 use classes\system\EntitySlugService;
 use classes\system\EntityTranslationService;
 use classes\system\SysClass;
@@ -238,6 +239,7 @@ class ModelCategories {
         }
         // Начинаем поиск потомков
         $stack = [$categoryId];
+        $visited = [$categoryId => true];
         while (!empty($stack)) {
             $currentId = array_pop($stack);
             $sql = "SELECT category_id, type_id, parent_id 
@@ -245,8 +247,13 @@ class ModelCategories {
                     WHERE parent_id = ?i AND language_code = ?s";
             $children = SafeMySQL::gi()->getAll($sql, Constants::CATEGORIES_TABLE, $currentId, $languageCode);
             foreach ($children as $child) {
+                $childId = (int) $child['category_id'];
+                if (isset($visited[$childId])) {
+                    continue;
+                }
+                $visited[$childId] = true;
                 $descendants[] = $child;
-                $stack[] = $child['category_id'];
+                $stack[] = $childId;
             }
         }
         return $descendants;
@@ -322,34 +329,16 @@ class ModelCategories {
      * @return OperationResult
      */
     public function updateCategoryData(array $categoryData = [], string $languageCode = ENV_DEF_LANG): OperationResult {
-        return $this->saveCategoryData($categoryData, $languageCode, false);
+        return ContentWriteTransaction::run(fn() => $this->saveCategoryData($categoryData, $languageCode, false));
     }
 
     public function createStorageCategory(array $data, string $languageCode): OperationResult {
         unset($data['category_id']);
-        $db = SafeMySQL::gi();
-        $nested = (bool) $db->getOne('SELECT @@session.in_transaction');
-        $savepoint = uniqid('ee_storage_');
-        if ($nested) {
-            $db->query('SAVEPOINT ?n', $savepoint);
-        } else {
-            $db->query('START TRANSACTION');
-        }
         try {
-            $result = $this->saveCategoryData($data, $languageCode, true);
+            return ContentWriteTransaction::run(fn() => $this->saveCategoryData($data, $languageCode, true));
         } finally {
-            $success = isset($result) && $result->isSuccess();
-            if ($nested) {
-                if (!$success) {
-                    $db->query('ROLLBACK TO SAVEPOINT ?n', $savepoint);
-                }
-                $db->query('RELEASE SAVEPOINT ?n', $savepoint);
-            } else {
-                $db->query($success ? 'COMMIT' : 'ROLLBACK');
-            }
             StorageCategoryService::clearCache();
         }
-        return $result;
     }
 
     private function saveCategoryData(array $categoryData, string $languageCode, bool $createStorage): OperationResult {
@@ -411,7 +400,11 @@ class ModelCategories {
             }
             $categoryData['type_id'] = (int) $categoryData['type_id'];
             if (!empty($categoryData['parent_id'])) {
-                $parent_type_id = $db->getOne('SELECT type_id FROM ?n WHERE category_id = ?i', Constants::CATEGORIES_TABLE, $categoryData['parent_id']);
+                $parent_type_id = $db->getOne('SELECT type_id FROM ?n WHERE category_id = ?i AND language_code = ?s', Constants::CATEGORIES_TABLE, $categoryData['parent_id'], $languageCode);
+                $categoryId = (int) ($categoryData['category_id'] ?? 0);
+                if ($categoryId && in_array($categoryId, $this->getCategoryAncestorIds($categoryData['parent_id'], $languageCode), true)) {
+                    return OperationResult::validation('Категория не может быть родителем себя или предка.', ['category_id' => $categoryId]);
+                }
                 if (!$parent_type_id) {
                     Logger::warning('category_validation', 'Родительская категория не найдена', $categoryData, ['initiator' => __FUNCTION__]);
                     return OperationResult::validation('Родительская категория не найдена', $categoryData);
@@ -450,7 +443,7 @@ class ModelCategories {
                 $method = 'update';
                 $categoryId = (int) $categoryData['category_id'];
                 $oldCategoryRow = $db->getRow(
-                    'SELECT type_id, parent_id, language_code, slug, route_path, title, short_description, description, status, search_enabled, search_scope_mask FROM ?n WHERE category_id = ?i LIMIT 1',
+                    'SELECT type_id, parent_id, language_code, slug, route_path, title, short_description, description, status, search_enabled, search_scope_mask FROM ?n WHERE category_id = ?i LIMIT 1 FOR UPDATE',
                     Constants::CATEGORIES_TABLE,
                     $categoryId
                 ) ?: null;
@@ -690,8 +683,14 @@ class ModelCategories {
         if (!is_array($categoryIds)) {
             $categoryIds = [$categoryIds];
         }
-        $sql = 'SELECT page_id, title, status, short_description, parent_page_id FROM ?n WHERE category_id IN (?a) AND language_code = ?s';
-        return SafeMySQL::gi()->getAll($sql, Constants::PAGES_TABLE, $categoryIds, $languageCode);
+        if (!$categoryIds) {
+            return [];
+        }
+        $sql = 'SELECT page_id, title, status, short_description, parent_page_id FROM ?n WHERE category_id IN (?a)';
+        $db = SafeMySQL::gi();
+        return $languageCode === null
+            ? $db->getAll($sql, Constants::PAGES_TABLE, $categoryIds)
+            : $db->getAll($sql . ' AND language_code = ?s', Constants::PAGES_TABLE, $categoryIds, $languageCode);
     }
 
     /**

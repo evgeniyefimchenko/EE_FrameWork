@@ -4464,7 +4464,7 @@ trait ImportTrait {
                 $resolvedPropertyIds[] = $resolvedPropertyId;
             }
 
-            [$linksAdded, $linksRemoved] = $this->syncImportedSetComposition($savedSetId, $resolvedPropertyIds, $languageCode);
+            [$linksAdded, $linksRemoved] = $this->syncImportedSetComposition($savedSetId, $resolvedPropertyIds);
             $report['set_links_added'] += $linksAdded;
             $report['set_links_removed'] += $linksRemoved;
 
@@ -4475,49 +4475,13 @@ trait ImportTrait {
         }
     }
 
-    private function syncImportedSetComposition(int $setId, array $newPropertyIds, string $languageCode): array {
-        $setData = $this->models['m_properties']->getPropertySetData($setId, $languageCode);
-        $oldPropertyIds = [];
-        if (!empty($setData['properties']) && is_array($setData['properties'])) {
-            $oldPropertyIds = array_map('intval', array_keys($setData['properties']));
+    private function syncImportedSetComposition(int $setId, array $newPropertyIds): array {
+        $result = $this->models['m_properties']->replacePropertySetMembers($setId, $newPropertyIds);
+        if ($result->isFailure()) {
+            throw new \RuntimeException($result->getMessage());
         }
-
-        $newPropertyIds = array_values(array_unique(array_map('intval', $newPropertyIds)));
-        sort($oldPropertyIds);
-        sort($newPropertyIds);
-
-        $propertiesToAdd = array_values(array_diff($newPropertyIds, $oldPropertyIds));
-        $propertiesToDelete = array_values(array_diff($oldPropertyIds, $newPropertyIds));
-
-        if (!empty($propertiesToDelete)) {
-            $deleteResult = $this->normalizeOperationResult(
-                $this->models['m_properties']->deletePropertiesFromSet($setId, $propertiesToDelete),
-                [
-                    'default_error_message' => 'Не удалось удалить свойства из импортируемого набора',
-                    'failure_code' => 'import_property_set_unlink_failed',
-                ]
-            );
-            if ($deleteResult->isFailure()) {
-                throw new \RuntimeException($deleteResult->getMessage('Не удалось удалить свойства из импортируемого набора.'));
-            }
-        }
-        if (!empty($propertiesToAdd)) {
-            $addResult = $this->normalizeOperationResult(
-                $this->models['m_properties']->addPropertiesToSet($setId, $propertiesToAdd),
-                [
-                    'default_error_message' => 'Не удалось добавить свойства в импортируемый набор',
-                    'failure_code' => 'import_property_set_link_failed',
-                ]
-            );
-            if ($addResult->isFailure()) {
-                throw new \RuntimeException($addResult->getMessage('Не удалось добавить свойства в импортируемый набор.'));
-            }
-        }
-        if (!empty($propertiesToAdd) || !empty($propertiesToDelete)) {
-            Hook::run('afterUpdatePropertySetComposition', $setId, $propertiesToAdd, $propertiesToDelete);
-        }
-
-        return [count($propertiesToAdd), count($propertiesToDelete)];
+        $data = $result->getData();
+        return [count($data['added']), count($data['removed'])];
     }
 
     private function normalizePropertyDefinitionsPayload(array $payload, bool $allowDraftConflicts = false): array {

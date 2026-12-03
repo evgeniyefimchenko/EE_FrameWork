@@ -30,7 +30,7 @@ class ModelPropertyLifecycle {
             $options,
             function () use ($typeId, $beforeTypeData, $afterTypeData): array {
                 $result = $this->rebuildPropertyType($typeId, $beforeTypeData, $afterTypeData);
-                if ($this->propertyTypeSchemaChanged($beforeTypeData, $afterTypeData)) {
+                if (empty($result['errors']) && $this->propertyTypeSchemaChanged($beforeTypeData, $afterTypeData)) {
                     $result['schema_version'] = $this->bumpSchemaVersion(Constants::PROPERTY_TYPES_TABLE, 'type_id', $typeId);
                 }
                 return $result;
@@ -52,7 +52,7 @@ class ModelPropertyLifecycle {
             $options,
             function () use ($propertyId, $beforePropertyData, $afterPropertyData): array {
                 $result = $this->rebuildProperty($propertyId, $beforePropertyData, $afterPropertyData);
-                if ($this->propertySchemaChanged($beforePropertyData, $afterPropertyData)) {
+                if (empty($result['errors']) && $this->propertySchemaChanged($beforePropertyData, $afterPropertyData)) {
                     $result['schema_version'] = $this->bumpSchemaVersion(Constants::PROPERTIES_TABLE, 'property_id', $propertyId);
                 }
                 return $result;
@@ -150,14 +150,15 @@ class ModelPropertyLifecycle {
             }
         }
 
-        $staleThreshold = date('Y-m-d H:i:s', time() - max(1, $staleMinutes) * 60);
+        $staleMinutes = max(1, $staleMinutes);
         $summary['stale_running'] = (int) SafeMySQL::gi()->getOne(
-            "SELECT COUNT(*) FROM ?n WHERE status = 'running' AND started_at IS NOT NULL AND started_at < ?s AND finished_at IS NULL",
+            "SELECT COUNT(*) FROM ?n WHERE status = 'running' AND started_at < DATE_SUB(NOW(), INTERVAL ?i MINUTE)
+               AND finished_at IS NULL AND IS_FREE_LOCK(CONCAT('property_lifecycle:', scope, ':', target_id)) = 1",
             Constants::PROPERTY_LIFECYCLE_JOBS_TABLE,
-            $staleThreshold
+            $staleMinutes
         );
         $summary['oldest_queued_at'] = (string) (SafeMySQL::gi()->getOne(
-            "SELECT created_at FROM ?n WHERE status = 'queued' ORDER BY priority ASC, job_id ASC LIMIT 1",
+            "SELECT MIN(created_at) FROM ?n WHERE status = 'queued'",
             Constants::PROPERTY_LIFECYCLE_JOBS_TABLE
         ) ?: '');
         $summary['last_finished_at'] = (string) (SafeMySQL::gi()->getOne(
@@ -171,13 +172,30 @@ class ModelPropertyLifecycle {
     public function recoverStaleRunningJobs(int $staleMinutes = 30): array {
         $this->ensureInfrastructure();
         $staleMinutes = max(1, $staleMinutes);
-        $staleThreshold = date('Y-m-d H:i:s', time() - $staleMinutes * 60);
-        $jobIds = SafeMySQL::gi()->getCol(
-            "SELECT job_id FROM ?n WHERE status = 'running' AND started_at IS NOT NULL AND started_at < ?s AND finished_at IS NULL ORDER BY started_at ASC",
+        $db = SafeMySQL::gi();
+        $staleCondition = "status = 'running' AND started_at < DATE_SUB(NOW(), INTERVAL ?i MINUTE)
+            AND finished_at IS NULL AND IS_FREE_LOCK(CONCAT('property_lifecycle:', scope, ':', target_id)) = 1";
+        $candidates = $db->getCol(
+            "SELECT job_id FROM ?n WHERE $staleCondition ORDER BY started_at ASC",
             Constants::PROPERTY_LIFECYCLE_JOBS_TABLE,
-            $staleThreshold
+            $staleMinutes
         );
-        $jobIds = array_values(array_filter(array_map('intval', (array) $jobIds), static fn(int $jobId): bool => $jobId > 0));
+        $jobIds = [];
+        $message = 'Recovered stale running job on ' . date('Y-m-d H:i:s');
+        foreach ($candidates as $jobId) {
+            $db->query(
+                "UPDATE ?n SET status = 'queued', started_at = NULL, processed_steps = 0, progress_percent = 0,
+                    error_message = CONCAT_WS('\n', NULLIF(error_message, ''), ?s)
+                 WHERE job_id = ?i AND $staleCondition",
+                Constants::PROPERTY_LIFECYCLE_JOBS_TABLE,
+                $message,
+                $jobId,
+                $staleMinutes
+            );
+            if ($db->affectedRows() === 1) {
+                $jobIds[] = (int) $jobId;
+            }
+        }
 
         if ($jobIds === []) {
             return [
@@ -187,25 +205,6 @@ class ModelPropertyLifecycle {
                 'job_ids' => [],
             ];
         }
-
-        $message = 'Recovered stale running job on ' . date('Y-m-d H:i:s');
-        SafeMySQL::gi()->query(
-            "UPDATE ?n
-             SET status = 'queued',
-                 started_at = NULL,
-                 finished_at = NULL,
-                 processed_steps = 0,
-                 progress_percent = 0,
-                 error_message = CASE
-                    WHEN error_message IS NULL OR error_message = '' THEN ?s
-                    ELSE CONCAT(error_message, '\n', ?s)
-                 END
-             WHERE job_id IN (?a)",
-            Constants::PROPERTY_LIFECYCLE_JOBS_TABLE,
-            $message,
-            $message,
-            $jobIds
-        );
 
         Logger::warning('property_lifecycle', 'Выполнено восстановление зависших lifecycle jobs', [
             'job_ids' => $jobIds,
@@ -227,20 +226,40 @@ class ModelPropertyLifecycle {
     public function runNextQueuedLifecycleJob(): array {
         $this->ensureInfrastructure();
         $jobId = (int) SafeMySQL::gi()->getOne(
-            "SELECT job_id FROM ?n WHERE status = 'queued' ORDER BY priority ASC, job_id ASC LIMIT 1",
+            "SELECT j.job_id FROM ?n j WHERE j.status = 'queued'
+             AND IS_FREE_LOCK(CONCAT('property_lifecycle:', j.scope, ':', j.target_id)) = 1
+             AND (j.scope NOT IN ('property', 'property_type') OR NOT EXISTS (
+                 SELECT 1 FROM ?n prev WHERE prev.scope = j.scope AND prev.target_id = j.target_id
+                 AND prev.job_id < j.job_id AND prev.status IN ('queued', 'running', 'failed')
+             )) ORDER BY j.priority ASC, j.job_id ASC LIMIT 1",
+            Constants::PROPERTY_LIFECYCLE_JOBS_TABLE,
             Constants::PROPERTY_LIFECYCLE_JOBS_TABLE
         );
         if ($jobId <= 0) {
+            $waiting = SafeMySQL::gi()->getRow(
+                "SELECT job_id, scope, target_id FROM ?n WHERE status = 'queued' ORDER BY priority, job_id LIMIT 1",
+                Constants::PROPERTY_LIFECYCLE_JOBS_TABLE
+            );
+            if ($waiting) {
+                $previousJob = $this->pendingSchemaJob($waiting['scope'], (int) $waiting['target_id'], (int) $waiting['job_id']);
+                $previous = $previousJob ? $this->getLifecycleJob($previousJob) : null;
+                if (($previous['status'] ?? '') === 'failed') {
+                    return ['job_id' => (int) $waiting['job_id'], 'status' => 'blocked', 'success' => false,
+                        'errors' => ['pending_lifecycle_job_' . $previousJob], 'message' => 'Retry failed lifecycle job #' . $previousJob];
+                }
+                return ['job_id' => (int) $waiting['job_id'], 'status' => 'waiting', 'success' => true,
+                    'message' => 'Lifecycle queue is waiting for an active worker.'];
+            }
             return [
                 'success' => false,
                 'status' => 'empty',
                 'message' => 'No queued lifecycle jobs found.',
             ];
         }
-        return $this->runLifecycleJob($jobId);
+        return $this->runLifecycleJob($jobId, false);
     }
 
-    public function runLifecycleJob(int $jobId): array {
+    public function runLifecycleJob(int $jobId, bool $retryFailed = true): array {
         $this->ensureInfrastructure();
         $job = $this->getLifecycleJob($jobId);
         if (!$job) {
@@ -253,20 +272,36 @@ class ModelPropertyLifecycle {
 
         $scope = (string) ($job['scope'] ?? '');
         $targetId = (int) ($job['target_id'] ?? 0);
-        $payload = json_decode((string) ($job['payload_json'] ?? '{}'), true);
-        if (!is_array($payload)) {
-            $payload = [];
-        }
-
-        return $this->withLifecycleLock($scope, $targetId, function () use ($jobId, $job, $scope, $targetId, $payload): array {
-            SafeMySQL::gi()->query(
-                "UPDATE ?n SET status = 'running', started_at = NOW(), error_message = NULL WHERE job_id = ?i",
+        return $this->withLifecycleLock($scope, $targetId, function () use ($jobId, $job, $scope, $targetId, $retryFailed): array {
+            $db = SafeMySQL::gi();
+            if (in_array($job['status'], ['queued', 'failed'], true)) {
+                $previousJob = $this->pendingSchemaJob($scope, $targetId, $jobId);
+                if ($previousJob) {
+                    return ['job_id' => $jobId, 'status' => 'blocked', 'success' => false,
+                        'errors' => ['pending_lifecycle_job_' . $previousJob]];
+                }
+            }
+            $db->query(
+                "UPDATE ?n SET status = 'running', started_at = NOW(), finished_at = NULL, result_json = NULL,
+                    error_message = NULL, processed_steps = 0, progress_percent = 0
+                 WHERE job_id = ?i AND status IN (?a)",
                 Constants::PROPERTY_LIFECYCLE_JOBS_TABLE,
-                $jobId
+                $jobId,
+                $retryFailed ? ['queued', 'failed'] : ['queued']
             );
+            if ($db->affectedRows() !== 1) {
+                $current = $this->getLifecycleJob($jobId);
+                $state = $current['status'] ?? 'not_found';
+                return ['job_id' => $jobId, 'status' => $state, 'success' => $state === 'completed',
+                    'errors' => $state === 'completed' ? [] : ['job_not_runnable']];
+            }
 
             try {
-                $result = $this->runInTransaction(function () use ($scope, $targetId, $payload): array {
+                $payload = json_decode((string) $job['payload_json'], true, 512, JSON_THROW_ON_ERROR);
+                if (!is_array($payload)) {
+                    throw new \UnexpectedValueException('Invalid lifecycle payload.');
+                }
+                $result = $this->runInTransaction(function () use ($db, $jobId, $scope, $targetId, $payload): array {
                     $result = match ($scope) {
                         'property_type' => $this->rebuildPropertyType(
                             $targetId,
@@ -291,6 +326,9 @@ class ModelPropertyLifecycle {
                         default => ['scope' => $scope, 'errors' => ['unknown_scope']],
                     };
 
+                    if (!empty($result['errors'])) {
+                        return $result;
+                    }
                     if (!empty($payload['bump_schema_version'])) {
                         if ($scope === 'property_type') {
                             $result['schema_version'] = $this->bumpSchemaVersion(Constants::PROPERTY_TYPES_TABLE, 'type_id', $targetId);
@@ -299,36 +337,27 @@ class ModelPropertyLifecycle {
                         }
                     }
 
+                    $db->query(
+                        "UPDATE ?n SET status = 'completed', processed_steps = total_steps, progress_percent = 100.00, finished_at = NOW(), result_json = ?s WHERE job_id = ?i",
+                        Constants::PROPERTY_LIFECYCLE_JOBS_TABLE,
+                        json_encode($result, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES | JSON_THROW_ON_ERROR),
+                        $jobId
+                    );
                     return $result;
                 });
-
-                SafeMySQL::gi()->query(
-                    "UPDATE ?n SET status = 'completed', processed_steps = total_steps, progress_percent = 100.00, finished_at = NOW(), result_json = ?s WHERE job_id = ?i",
-                    Constants::PROPERTY_LIFECYCLE_JOBS_TABLE,
-                    json_encode($result, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES),
-                    $jobId
-                );
-
-                return array_merge($result, [
-                    'job_id' => $jobId,
-                    'status' => 'completed',
-                    'success' => empty($result['errors']),
-                ]);
+                if (empty($result['errors'])) {
+                    return array_merge($result, ['job_id' => $jobId, 'status' => 'completed', 'success' => true]);
+                }
             } catch (\Throwable $e) {
-                SafeMySQL::gi()->query(
-                    "UPDATE ?n SET status = 'failed', finished_at = NOW(), error_message = ?s WHERE job_id = ?i",
-                    Constants::PROPERTY_LIFECYCLE_JOBS_TABLE,
-                    $e->getMessage(),
-                    $jobId
-                );
-                return [
-                    'scope' => $scope,
-                    'job_id' => $jobId,
-                    'status' => 'failed',
-                    'success' => false,
-                    'errors' => [$e->getMessage()],
-                ];
+                $result = ['scope' => $scope, 'errors' => [$e->getMessage()]];
             }
+            $db->query(
+                "UPDATE ?n SET status = 'failed', finished_at = NOW(), error_message = ?s WHERE job_id = ?i",
+                Constants::PROPERTY_LIFECYCLE_JOBS_TABLE,
+                implode(', ', $result['errors']),
+                $jobId
+            );
+            return array_merge($result, ['job_id' => $jobId, 'status' => 'failed', 'success' => false]);
         });
     }
 
@@ -430,21 +459,16 @@ class ModelPropertyLifecycle {
             $setId
         );
 
-        $categoryTypeIds = SafeMySQL::gi()->getCol(
-            'SELECT DISTINCT type_id FROM ?n WHERE set_id = ?i',
-            Constants::CATEGORY_TYPE_TO_PROPERTY_SET_TABLE,
-            $setId
-        );
-        $impact['category_types_count'] = count($categoryTypeIds);
-
-        if (!empty($categoryTypeIds)) {
-            $objectModelCategoriesTypes = SysClass::getModelObject('admin', 'm_categories_types');
-            $objectModelCategories = SysClass::getModelObject('admin', 'm_categories');
-            if ($objectModelCategoriesTypes && $objectModelCategories) {
-                $categoryIds = $objectModelCategoriesTypes->getAllCategoriesByType($categoryTypeIds);
+        $objectModelCategoriesTypes = SysClass::getModelObject('admin', 'm_categories_types');
+        $objectModelCategories = SysClass::getModelObject('admin', 'm_categories');
+        if ($objectModelCategoriesTypes && $objectModelCategories) {
+            $categoryTypeIds = $objectModelCategoriesTypes->getCategoryTypeIdsBySet($setId);
+            $impact['category_types_count'] = count($categoryTypeIds);
+            if ($categoryTypeIds) {
+                $categoryIds = $objectModelCategoriesTypes->getAllCategoriesByType($categoryTypeIds, null);
                 $impact['categories_count'] = count($categoryIds);
-                if (!empty($categoryIds)) {
-                    $impact['pages_count'] = count($objectModelCategories->getCategoryPages($categoryIds));
+                if ($categoryIds) {
+                    $impact['pages_count'] = count($objectModelCategories->getCategoryPages($categoryIds, null));
                 }
             }
         }
@@ -477,10 +501,10 @@ class ModelPropertyLifecycle {
         $impact['descendants_count'] = max(count($allTypeIds) - 1, 0);
         $impact['sets_count'] = count($objectModelCategoriesTypes->getCategoriesTypeSetsData($typeId));
 
-        $categoryIds = $objectModelCategoriesTypes->getAllCategoriesByType($allTypeIds);
+        $categoryIds = $objectModelCategoriesTypes->getAllCategoriesByType($allTypeIds, null);
         $impact['categories_count'] = count($categoryIds);
         if (!empty($categoryIds)) {
-            $impact['pages_count'] = count($objectModelCategories->getCategoryPages($categoryIds));
+            $impact['pages_count'] = count($objectModelCategories->getCategoryPages($categoryIds, null));
         }
 
         return Hook::filter('collectCategoryTypeLifecycleImpact', $impact, $typeId);
@@ -524,6 +548,19 @@ class ModelPropertyLifecycle {
             ];
         }
 
+        $result = [];
+        if (($strategy['mode'] ?? 'sync') !== 'queue') {
+            $result = $this->withLifecycleLock($scope, $targetId, function () use ($scope, $targetId, $runner, $strategy): array {
+                if ($this->pendingSchemaJob($scope, $targetId)) {
+                    return ['status' => 'pending_predecessor'];
+                }
+                return !empty($strategy['wrap_transaction']) ? $this->runInTransaction($runner) : $runner();
+            }, (int) ($strategy['lock_timeout'] ?? 0));
+            if (in_array($result['status'] ?? '', ['locked', 'pending_predecessor'], true)) {
+                $strategy['mode'] = 'queue';
+                $strategy['reason'] = $result['status'];
+            }
+        }
         if (($strategy['mode'] ?? 'sync') === 'queue') {
             $jobId = $this->createLifecycleJob($scope, $targetId, $payload, $impact, $strategy, $options, $estimatedSteps);
             return [
@@ -539,17 +576,10 @@ class ModelPropertyLifecycle {
             ];
         }
 
-        $result = $this->withLifecycleLock($scope, $targetId, function () use ($runner, $strategy): array {
-            if (!empty($strategy['wrap_transaction'])) {
-                return $this->runInTransaction($runner);
-            }
-            return $runner();
-        }, (int) ($strategy['lock_timeout'] ?? 0));
-
         $result['impact'] ??= $impact;
         $result['strategy'] = $strategy;
         $result['estimated_steps'] = $estimatedSteps;
-        $result['status'] = $result['status'] ?? 'completed';
+        $result['status'] ??= empty($result['errors']) ? 'completed' : 'failed';
         $result['success'] = !empty($result['errors']) ? false : (($result['success'] ?? true) !== false);
 
         return $result;
@@ -644,7 +674,7 @@ class ModelPropertyLifecycle {
                 'processed_steps' => 0,
                 'progress_percent' => 0,
                 'cursor_json' => json_encode([], JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES),
-                'payload_json' => json_encode(array_merge($payload, ['impact' => $impact]), JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES),
+                'payload_json' => json_encode(array_merge($payload, ['impact' => $impact]), JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES | JSON_THROW_ON_ERROR),
                 'result_json' => null,
                 'lock_key' => $lockKey,
             ]
@@ -681,15 +711,39 @@ class ModelPropertyLifecycle {
     }
 
     private function runInTransaction(callable $callback): array {
-        SafeMySQL::gi()->query('START TRANSACTION');
+        $db = SafeMySQL::gi();
+        $nested = (bool) $db->getOne('SELECT @@session.in_transaction');
+        $savepoint = uniqid('ee_lifecycle_');
+        if ($nested) {
+            $db->query('SAVEPOINT ?n', $savepoint);
+        } else {
+            $db->query('START TRANSACTION');
+        }
         try {
             $result = $callback();
-            SafeMySQL::gi()->query('COMMIT');
-            return is_array($result) ? $result : [];
-        } catch (\Throwable $e) {
-            SafeMySQL::gi()->query('ROLLBACK');
-            throw $e;
+        } finally {
+            $success = isset($result) && empty($result['errors']);
+            if ($nested) {
+                if (!$success) {
+                    $db->query('ROLLBACK TO SAVEPOINT ?n', $savepoint);
+                }
+                $db->query('RELEASE SAVEPOINT ?n', $savepoint);
+            } else {
+                $db->query($success ? 'COMMIT' : 'ROLLBACK');
+            }
         }
+        return $result;
+    }
+
+    private function pendingSchemaJob(string $scope, int $targetId, int $beforeJobId = 0): int {
+        if (!in_array($scope, ['property', 'property_type'], true)) {
+            return 0;
+        }
+        return (int) SafeMySQL::gi()->getOne(
+            "SELECT MIN(job_id) FROM ?n WHERE scope = ?s AND target_id = ?i AND status IN ('queued', 'running', 'failed')
+             AND (?i = 0 OR job_id < ?i)",
+            Constants::PROPERTY_LIFECYCLE_JOBS_TABLE, $scope, $targetId, $beforeJobId, $beforeJobId
+        );
     }
 
     private function propertyTypeSchemaChanged(array $beforeTypeData = [], array $afterTypeData = []): bool {
@@ -773,8 +827,8 @@ class ModelPropertyLifecycle {
             'impact' => $this->getPropertyTypeImpact($typeId),
         ];
 
-        $beforeFields = $this->normalizeTypeFields($beforeTypeData['fields'] ?? []);
-        $afterFields = $this->normalizeTypeFields($afterTypeData['fields'] ?? []);
+        $beforeFields = PropertyFieldContract::decodeFieldList($beforeTypeData['fields'] ?? []);
+        $afterFields = $this->getTypeFields($typeId);
         if ($typeId <= 0 || empty($afterFields) || $beforeFields === $afterFields) {
             return $result;
         }
@@ -783,65 +837,40 @@ class ModelPropertyLifecycle {
             'type_id' => $typeId,
             'impact' => $result['impact'],
         ]);
-        $propertyRows = SafeMySQL::gi()->getAll(
-            'SELECT property_id, name, default_values, is_multiple, is_required FROM ?n WHERE type_id = ?i',
-            Constants::PROPERTIES_TABLE,
-            $typeId
-        );
-
         Hook::run('beforePropertyTypeLifecycleRebuild', $typeId, $beforeTypeData, $afterTypeData, $result);
 
-        $propertyMeta = [];
-        foreach ($propertyRows as $propertyRow) {
-            $propertyId = (int) ($propertyRow['property_id'] ?? 0);
-            if ($propertyId <= 0) {
-                continue;
-            }
-            $propertyMeta[$propertyId] = $propertyRow;
-            $normalizedDefaultValues = $this->normalizeStoredFields(
-                $propertyRow['default_values'] ?? '[]',
-                $afterFields,
-                true,
-                $propertyRow
+        $db = SafeMySQL::gi();
+        $chunk = $config['chunk_size'];
+        $lastPropertyId = 0;
+        do {
+            $properties = $db->getAll(
+                'SELECT property_id, name, default_values, is_multiple, is_required FROM ?n
+                 WHERE type_id = ?i AND property_id > ?i ORDER BY property_id LIMIT ?i FOR UPDATE',
+                Constants::PROPERTIES_TABLE, $typeId, $lastPropertyId, $chunk
             );
-            if (SafeMySQL::gi()->query(
-                'UPDATE ?n SET default_values = ?s WHERE property_id = ?i',
-                Constants::PROPERTIES_TABLE,
-                json_encode($normalizedDefaultValues, JSON_UNESCAPED_UNICODE),
-                $propertyId
-            )) {
-                $result['properties_updated']++;
-            }
-        }
-
-        foreach (array_chunk(array_keys($propertyMeta), $config['chunk_size']) as $propertyIdsChunk) {
-            $valueRows = SafeMySQL::gi()->getAll(
-                'SELECT value_id, property_id, property_values FROM ?n WHERE property_id IN (?a)',
-                Constants::PROPERTY_VALUES_TABLE,
-                $propertyIdsChunk
-            );
-            foreach ($valueRows as $valueRow) {
-                $propertyId = (int) ($valueRow['property_id'] ?? 0);
-                $valueId = (int) ($valueRow['value_id'] ?? 0);
-                if ($valueId <= 0 || empty($propertyMeta[$propertyId])) {
-                    continue;
+            $schemas = [];
+            foreach ($properties as $property) {
+                $lastPropertyId = (int) $property['property_id'];
+                $rawDefaults = PropertyFieldContract::decodeFieldList($property['default_values']);
+                $oldDefaults = PropertyFieldContract::normalizeDefaultFieldsForStorage($rawDefaults, $beforeFields, $property, $rawDefaults);
+                $identified = PropertyFieldContract::identifyStoredFields($rawDefaults, $oldDefaults);
+                $sourceSlots = array_column($oldDefaults, 'type_uid', 'uid');
+                foreach ($identified as &$field) {
+                    if (isset($sourceSlots[$field['uid'] ?? ''])) {
+                        $field['type_uid'] = $sourceSlots[$field['uid']];
+                    }
                 }
-                $normalizedPropertyValues = $this->normalizeStoredFields(
-                    $valueRow['property_values'] ?? '[]',
-                    $afterFields,
-                    false,
-                    $propertyMeta[$propertyId]
-                );
-                if (SafeMySQL::gi()->query(
-                    'UPDATE ?n SET property_values = ?s WHERE value_id = ?i',
-                    Constants::PROPERTY_VALUES_TABLE,
-                    json_encode($normalizedPropertyValues, JSON_UNESCAPED_UNICODE),
-                    $valueId
-                )) {
-                    $result['property_values_updated']++;
+                unset($field);
+                $newDefaults = PropertyFieldContract::normalizeDefaultFieldsForStorage($identified, $afterFields, $property, $identified);
+                $schemas[$lastPropertyId] = [$oldDefaults, $newDefaults];
+                if (!PropertyFieldContract::sameStoredValue($newDefaults, $rawDefaults)) {
+                    $db->query('UPDATE ?n SET default_values = ?s WHERE property_id = ?i', Constants::PROPERTIES_TABLE,
+                        json_encode($newDefaults, JSON_UNESCAPED_UNICODE | JSON_THROW_ON_ERROR), $lastPropertyId);
+                    $result['properties_updated']++;
                 }
             }
-        }
+            $result['property_values_updated'] += $this->rebuildValueRows($schemas, $chunk);
+        } while (count($properties) === $chunk);
 
         Hook::run('afterPropertyTypeLifecycleRebuild', $typeId, $beforeTypeData, $afterTypeData, $result);
         return $result;
@@ -872,7 +901,10 @@ class ModelPropertyLifecycle {
         }
 
         $languageCode = (string) ($afterPropertyData['language_code'] ?? $beforePropertyData['language_code'] ?? ENV_DEF_LANG);
-        $currentProperty = $objectModelProperties->getPropertyData($propertyId, $languageCode);
+        $currentProperty = SafeMySQL::gi()->getRow(
+            'SELECT * FROM ?n WHERE property_id = ?i AND language_code = ?s FOR UPDATE',
+            Constants::PROPERTIES_TABLE, $propertyId, $languageCode
+        );
         if (!$currentProperty) {
             $result['errors'][] = 'property_not_found';
             return $result;
@@ -882,33 +914,32 @@ class ModelPropertyLifecycle {
             'property_id' => $propertyId,
             'impact' => $result['impact'],
         ]);
-        $beforeTypeFields = $this->getTypeFields((int) ($beforePropertyData['type_id'] ?? $currentProperty['type_id'] ?? 0));
-        $afterTypeFields = $this->getTypeFields((int) ($afterPropertyData['type_id'] ?? $currentProperty['type_id'] ?? 0));
+        $beforeTypeFields = isset($beforePropertyData['fields'])
+            ? PropertyFieldContract::decodeFieldList($beforePropertyData['fields'])
+            : $this->getTypeFields((int) ($beforePropertyData['type_id'] ?? $currentProperty['type_id']));
+        $afterTypeFields = $this->getTypeFields((int) $currentProperty['type_id']);
         $beforeTypeFields = !empty($beforeTypeFields) ? $beforeTypeFields : $afterTypeFields;
         $afterTypeFields = !empty($afterTypeFields) ? $afterTypeFields : $beforeTypeFields;
         $beforePropertyContext = array_merge($currentProperty, $beforePropertyData);
-        $afterPropertyContext = array_merge($currentProperty, $afterPropertyData);
-        $beforeDefaultValues = $this->normalizeStoredFields(
+        $beforeDefaultValues = PropertyFieldContract::normalizeDefaultFieldsForStorage(
             $beforePropertyData['default_values'] ?? '[]',
             $beforeTypeFields,
-            true,
-            $beforePropertyContext
+            $beforePropertyContext,
+            $beforePropertyData['default_values'] ?? []
         );
-        $afterDefaultValues = $this->normalizeStoredFields(
-            $afterPropertyData['default_values'] ?? ($currentProperty['default_values'] ?? '[]'),
+        $afterDefaultValues = PropertyFieldContract::normalizeDefaultFieldsForStorage(
+            $currentProperty['default_values'],
             $afterTypeFields,
-            true,
-            $afterPropertyContext
+            $currentProperty,
+            $currentProperty['default_values']
         );
         $schemaChanged = $beforeTypeFields !== $afterTypeFields;
-        $defaultsChanged = !$this->normalizedPayloadsEqual($beforeDefaultValues, $afterDefaultValues);
-        $afterDefaultRuntimeValues = $this->convertDefaultItemsToRuntime($afterDefaultValues);
-        $beforeDefaultRuntimeValues = $this->convertDefaultItemsToRuntime($beforeDefaultValues);
+        $defaultsChanged = !PropertyFieldContract::sameStoredValue($beforeDefaultValues, $afterDefaultValues);
 
         Hook::run('beforePropertyLifecycleRebuild', $propertyId, $beforePropertyData, $afterPropertyData, $result);
 
         if ($schemaChanged || $defaultsChanged) {
-            if (SafeMySQL::gi()->query(
+            if (!PropertyFieldContract::sameStoredValue(PropertyFieldContract::decodeFieldList($currentProperty['default_values']), $afterDefaultValues) && SafeMySQL::gi()->query(
                 'UPDATE ?n SET default_values = ?s WHERE property_id = ?i',
                 Constants::PROPERTIES_TABLE,
                 json_encode($afterDefaultValues, JSON_UNESCAPED_UNICODE),
@@ -917,70 +948,54 @@ class ModelPropertyLifecycle {
                 $result['property_updated']++;
             }
 
-            $valueRows = SafeMySQL::gi()->getAll(
-                'SELECT value_id, property_values FROM ?n WHERE property_id = ?i',
-                Constants::PROPERTY_VALUES_TABLE,
-                $propertyId
+            $result['property_values_updated'] = $this->rebuildValueRows(
+                [$propertyId => [$beforeDefaultValues, $afterDefaultValues]], $config['chunk_size']
             );
-            foreach (array_chunk($valueRows, $config['chunk_size']) as $valueRowsChunk) {
-                foreach ($valueRowsChunk as $valueRow) {
-                    $valueId = (int) ($valueRow['value_id'] ?? 0);
-                    if ($valueId <= 0) {
-                        continue;
-                    }
-                    $currentNormalizedAfter = $this->normalizeStoredFields(
-                        $valueRow['property_values'] ?? '[]',
-                        $afterTypeFields,
-                        false,
-                        $afterPropertyContext
-                    );
-                    $shouldRewriteValue = $schemaChanged;
-                    $normalizedPropertyValues = $currentNormalizedAfter;
-
-                    if ($defaultsChanged || $schemaChanged) {
-                        $currentNormalizedBefore = $this->normalizeStoredFields(
-                            $valueRow['property_values'] ?? '[]',
-                            $beforeTypeFields,
-                            false,
-                            $beforePropertyContext
-                        );
-                        if ($this->normalizedPayloadsEqual($currentNormalizedBefore, $beforeDefaultRuntimeValues)) {
-                            $normalizedPropertyValues = $afterDefaultRuntimeValues;
-                            $shouldRewriteValue = true;
-                        }
-                    }
-
-                    if (!$shouldRewriteValue) {
-                        continue;
-                    }
-
-                    if (SafeMySQL::gi()->query(
-                        'UPDATE ?n SET property_values = ?s WHERE value_id = ?i',
-                        Constants::PROPERTY_VALUES_TABLE,
-                        json_encode($normalizedPropertyValues, JSON_UNESCAPED_UNICODE),
-                        $valueId
-                    )) {
-                        $result['property_values_updated']++;
-                    }
-                }
-            }
         }
 
-        $syncResult = $this->syncPropertyEntityAssignments(
-            $propertyId,
-            (string) $currentProperty['entity_type'],
-            $languageCode,
-            $afterDefaultRuntimeValues,
-            $objectModelProperties,
-            $objectModelCategoriesTypes,
-            $objectModelCategories,
-            $config['chunk_size']
-        );
+        $syncResult = $this->syncPropertyEntityAssignments($propertyId, (string) $currentProperty['entity_type'], [
+            'objectModelProperties' => $objectModelProperties,
+            'objectModelCategoriesTypes' => $objectModelCategoriesTypes,
+            'objectModelCategories' => $objectModelCategories,
+        ]);
         $result['property_values_deleted'] += $syncResult['deleted_values'];
         $result['property_values_inserted'] += $syncResult['inserted_values'];
 
         Hook::run('afterPropertyLifecycleRebuild', $propertyId, $beforePropertyData, $afterPropertyData, $result);
         return $result;
+    }
+
+    private function rebuildValueRows(array $schemas, int $chunk): int {
+        if (!$schemas) {
+            return 0;
+        }
+        $db = SafeMySQL::gi();
+        $propertyIds = array_keys($schemas);
+        $upperId = (int) $db->getOne(
+            'SELECT value_id FROM ?n WHERE property_id IN (?a) ORDER BY value_id DESC LIMIT 1 FOR UPDATE',
+            Constants::PROPERTY_VALUES_TABLE, $propertyIds
+        );
+        $lastId = 0;
+        $updated = 0;
+        do {
+            $rows = $db->getAll(
+                'SELECT value_id, property_id, property_values FROM ?n
+                 WHERE property_id IN (?a) AND value_id > ?i AND value_id <= ?i ORDER BY value_id LIMIT ?i FOR UPDATE',
+                Constants::PROPERTY_VALUES_TABLE, $propertyIds, $lastId, $upperId, $chunk
+            );
+            foreach ($rows as $row) {
+                $lastId = (int) $row['value_id'];
+                [$before, $after] = $schemas[$row['property_id']];
+                $stored = PropertyFieldContract::decodeFieldList($row['property_values']);
+                $rebuilt = PropertyFieldContract::rebuildStoredValues($stored, $before, $after);
+                if (!PropertyFieldContract::sameStoredValue($stored, $rebuilt)) {
+                    $db->query('UPDATE ?n SET property_values = ?s WHERE value_id = ?i', Constants::PROPERTY_VALUES_TABLE,
+                        json_encode($rebuilt, JSON_UNESCAPED_UNICODE | JSON_THROW_ON_ERROR), $lastId);
+                    $updated++;
+                }
+            }
+        } while ($lastId < $upperId && count($rows) === $chunk);
+        return $updated;
     }
 
     public function syncPropertySetChange(int $setId, array $addedPropertyIds, array $deletedPropertyIds): array {
@@ -1003,6 +1018,8 @@ class ModelPropertyLifecycle {
             return $result;
         }
 
+        $removedUserValues = $this->pruneRemovedSetUserValues($setId);
+        $result['deleted_values'] = $removedUserValues;
         $typeIds = $objectModelCategoriesTypes->getCategoryTypeIdsBySet($setId);
         if (empty($typeIds)) {
             Hook::run('afterPropertySetLifecycleRebuild', $setId, $result);
@@ -1010,8 +1027,8 @@ class ModelPropertyLifecycle {
         }
 
         $allRequiredSetIds = $objectModelCategoriesTypes->getCategoriesTypeSetsData($typeIds);
-        $allCategoriesIds = $objectModelCategoriesTypes->getAllCategoriesByType($typeIds);
-        $allPages = !empty($allCategoriesIds) ? $objectModelCategories->getCategoryPages($allCategoriesIds) : [];
+        $allCategoriesIds = $objectModelCategoriesTypes->getAllCategoriesByType($typeIds, null);
+        $allPages = !empty($allCategoriesIds) ? $objectModelCategories->getCategoryPages($allCategoriesIds, null) : [];
         $objects = [
             'objectModelProperties' => $objectModelProperties,
             'objectModelCategoriesTypes' => $objectModelCategoriesTypes,
@@ -1029,6 +1046,7 @@ class ModelPropertyLifecycle {
         );
         if (is_array($syncStats)) {
             $result = array_merge($result, $syncStats);
+            $result['deleted_values'] = ($syncStats['deleted_values'] ?? 0) + $removedUserValues;
         }
 
         Hook::run('afterPropertySetLifecycleRebuild', $setId, $result);
@@ -1055,8 +1073,12 @@ class ModelPropertyLifecycle {
             return $result;
         }
 
-        $allCategoriesIds = $objectModelCategoriesTypes->getAllCategoriesByType($allTypeIds);
-        $allPages = !empty($allCategoriesIds) ? $objectModelCategories->getCategoryPages($allCategoriesIds) : [];
+        $allTypeIds = array_merge([$typeId], $objectModelCategoriesTypes->getAllTypeChildrensIds($typeId));
+        $setIds = $objectModelCategoriesTypes->getCategoriesTypeSetsData($allTypeIds);
+        $result['all_type_ids'] = $allTypeIds;
+        $result['set_ids'] = $setIds;
+        $allCategoriesIds = $objectModelCategoriesTypes->getAllCategoriesByType($allTypeIds, null);
+        $allPages = !empty($allCategoriesIds) ? $objectModelCategories->getCategoryPages($allCategoriesIds, null) : [];
         $objects = [
             'objectModelProperties' => $objectModelProperties,
             'objectModelCategoriesTypes' => $objectModelCategoriesTypes,
@@ -1077,152 +1099,65 @@ class ModelPropertyLifecycle {
         return $result;
     }
 
-    private function syncPropertyEntityAssignments(
-        int $propertyId,
-        string $propertyEntityType,
-        string $languageCode,
-        array $defaultValuesPrepared,
-        $objectModelProperties,
-        $objectModelCategoriesTypes,
-        $objectModelCategories,
-        int $chunkSize
-    ): array {
-        $result = [
-            'deleted_values' => 0,
-            'inserted_values' => 0,
-        ];
+    private function syncPropertyEntityAssignments(int $propertyId, string $entityType, array $models): array {
+        $db = SafeMySQL::gi();
+        $setIds = $db->getCol('SELECT set_id FROM ?n WHERE property_id = ?i', Constants::PROPERTY_SET_TO_PROPERTIES_TABLE, $propertyId);
+        $categories = [];
+        $pages = [];
+        if ($entityType !== 'user') {
+            $types = $models['objectModelCategoriesTypes'];
+            $typeIds = [];
+            foreach ($setIds as $setId) {
+                foreach ($types->getCategoryTypeIdsBySet((int) $setId) as $typeId) {
+                    $typeIds[$typeId] = true;
+                }
+            }
+            if ($typeIds !== []) {
+                $categoryIds = $types->getAllCategoriesByType(array_keys($typeIds), null);
+                if ($entityType !== 'page') {
+                    $categories = $categoryIds;
+                }
+                if ($entityType !== 'category' && $categoryIds !== []) {
+                    $pages = $models['objectModelCategories']->getCategoryPages($categoryIds, null);
+                }
+            }
+        }
 
-        $setIds = SafeMySQL::gi()->getCol(
-            'SELECT set_id FROM ?n WHERE property_id = ?i',
-            Constants::PROPERTY_SET_TO_PROPERTIES_TABLE,
-            $propertyId
+        // Include former owners so narrowing applicability also removes obsolete rows.
+        $storedOwners = $db->getAll(
+            "SELECT DISTINCT entity_id, entity_type FROM ?n WHERE property_id = ?i AND entity_type IN ('page','category')",
+            Constants::PROPERTY_VALUES_TABLE, $propertyId
         );
-        $setIds = array_values(array_unique(array_filter(array_map('intval', $setIds), static fn(int $id): bool => $id > 0)));
-
-        $allowedEntityTypes = $propertyEntityType === 'all'
-            ? ['category', 'page', 'user']
-            : [$propertyEntityType];
-
-        $requiredSetsByCategory = [];
-        $requiredSetsByPage = [];
-        if (!empty($setIds) && $propertyEntityType !== 'user') {
-            $entitySetRows = $objectModelCategoriesTypes->getCategorySetPageData($setIds, $languageCode);
-            foreach ($entitySetRows as $entitySetRow) {
-                $setId = (int) ($entitySetRow['set_id'] ?? 0);
-                if ($setId <= 0 || !in_array($setId, $setIds, true)) {
-                    continue;
-                }
-
-                $categoryId = (int) ($entitySetRow['category_id'] ?? 0);
-                if ($categoryId > 0 && in_array('category', $allowedEntityTypes, true)) {
-                    $requiredSetsByCategory[$categoryId][$setId] = true;
-                }
-
-                $pageId = (int) ($entitySetRow['page_id'] ?? 0);
-                if ($pageId > 0 && in_array('page', $allowedEntityTypes, true)) {
-                    $requiredSetsByPage[$pageId][$setId] = true;
-                }
+        foreach ($storedOwners as $owner) {
+            if ($owner['entity_type'] === 'page') {
+                $pages[] = (int) $owner['entity_id'];
+            } else {
+                $categories[] = (int) $owner['entity_id'];
             }
         }
-        foreach ($requiredSetsByCategory as $categoryId => $requiredSetMap) {
-            $requiredSetsByCategory[$categoryId] = array_keys($requiredSetMap);
-        }
-        foreach ($requiredSetsByPage as $pageId => $requiredSetMap) {
-            $requiredSetsByPage[$pageId] = array_keys($requiredSetMap);
-        }
-
-        $valueRows = SafeMySQL::gi()->getAll(
-            "SELECT value_id, entity_id, entity_type, set_id FROM ?n
-             WHERE property_id = ?i
-               AND (language_code = ?s OR entity_type = 'user' OR entity_type NOT IN (?a))",
-            Constants::PROPERTY_VALUES_TABLE,
-            $propertyId,
-            $languageCode,
-            $allowedEntityTypes
-        );
-        $existingMap = [];
-        $valueIdsToDelete = [];
-        $checkRoleAssignments = false;
-
-        foreach ($valueRows as $valueRow) {
-            $entityType = (string) ($valueRow['entity_type'] ?? '');
-            $entityId = (int) ($valueRow['entity_id'] ?? 0);
-            $setId = (int) ($valueRow['set_id'] ?? 0);
-            $valueId = (int) ($valueRow['value_id'] ?? 0);
-            if ($valueId <= 0 || $entityId <= 0 || $setId <= 0) {
-                continue;
+        $result = updatePropertiesForAnEntity($categories, $pages, $setIds, $models, onlyPropertyId: $propertyId);
+        if ($entityType === 'all' || $entityType === 'user') {
+            if ($db->getOne("SELECT 1 FROM ?n WHERE property_id = ?i AND entity_type = 'user' LIMIT 1", Constants::PROPERTY_VALUES_TABLE, $propertyId)) {
+                $result['deleted_values'] += $this->pruneUnassignedUserPropertyValues($propertyId);
             }
-
-            if ($entityType === 'user' && in_array('user', $allowedEntityTypes, true)) {
-                $checkRoleAssignments = true;
-                continue;
-            }
-
-            $requiredSets = $entityType === 'category'
-                ? ($requiredSetsByCategory[$entityId] ?? [])
-                : ($entityType === 'page' ? ($requiredSetsByPage[$entityId] ?? []) : []);
-
-            if (!in_array($entityType, $allowedEntityTypes, true) || !in_array($setId, $requiredSets, true)) {
-                $valueIdsToDelete[] = $valueId;
-                continue;
-            }
-
-            $existingMap[$entityType][$entityId][$setId] = true;
+        } else {
+            $db->query("DELETE FROM ?n WHERE property_id = ?i AND entity_type = 'user'", Constants::PROPERTY_VALUES_TABLE, $propertyId);
+            $result['deleted_values'] += $db->affectedRows();
         }
-
-        if ($checkRoleAssignments) {
-            $result['deleted_values'] += $this->pruneUnassignedUserPropertyValues($propertyId);
-        }
-        if (!empty($valueIdsToDelete)) {
-            $objectModelProperties->deletePropertyValues($valueIdsToDelete);
-            $result['deleted_values'] += count($valueIdsToDelete);
-        }
-
-        foreach (array_chunk(array_keys($requiredSetsByCategory), $chunkSize) as $categoryIdsChunk) {
-            foreach ($categoryIdsChunk as $categoryId) {
-                foreach ($requiredSetsByCategory[$categoryId] as $setId) {
-                    if (!empty($existingMap['category'][$categoryId][$setId])) {
-                        continue;
-                    }
-                    $fields = [
-                        'entity_id' => (int) $categoryId,
-                        'property_id' => $propertyId,
-                        'entity_type' => 'category',
-                        'set_id' => (int) $setId,
-                        'fields' => $defaultValuesPrepared,
-                    ];
-                    $saveResult = $objectModelProperties->updatePropertiesValueEntities($fields, $languageCode);
-                    if ($saveResult->isSuccess()) {
-                        $existingMap['category'][$categoryId][$setId] = true;
-                        $result['inserted_values']++;
-                    }
-                }
-            }
-        }
-
-        foreach (array_chunk(array_keys($requiredSetsByPage), $chunkSize) as $pageIdsChunk) {
-            foreach ($pageIdsChunk as $pageId) {
-                foreach ($requiredSetsByPage[$pageId] as $setId) {
-                    if (!empty($existingMap['page'][$pageId][$setId])) {
-                        continue;
-                    }
-                    $fields = [
-                        'entity_id' => (int) $pageId,
-                        'property_id' => $propertyId,
-                        'entity_type' => 'page',
-                        'set_id' => (int) $setId,
-                        'fields' => $defaultValuesPrepared,
-                    ];
-                    $saveResult = $objectModelProperties->updatePropertiesValueEntities($fields, $languageCode);
-                    if ($saveResult->isSuccess()) {
-                        $existingMap['page'][$pageId][$setId] = true;
-                        $result['inserted_values']++;
-                    }
-                }
-            }
-        }
-
         return $result;
+    }
+
+    private function pruneRemovedSetUserValues(int $setId): int {
+        $db = SafeMySQL::gi();
+        $db->query(
+            "DELETE v FROM ?n AS v
+             LEFT JOIN ?n AS sp ON sp.set_id = v.set_id AND sp.property_id = v.property_id
+             WHERE v.set_id = ?i AND v.entity_type = 'user' AND sp.property_id IS NULL",
+            Constants::PROPERTY_VALUES_TABLE,
+            Constants::PROPERTY_SET_TO_PROPERTIES_TABLE,
+            $setId
+        );
+        return $db->affectedRows();
     }
 
     private function pruneUnassignedUserPropertyValues(int $propertyId): int {
@@ -1244,18 +1179,6 @@ class ModelPropertyLifecycle {
         return $db->affectedRows();
     }
 
-    private function convertDefaultItemsToRuntime(array $defaultValues): array {
-        foreach ($defaultValues as &$item) {
-            if (!is_array($item)) {
-                continue;
-            }
-            $item['value'] = $item['default'] ?? ($item['value'] ?? '');
-            unset($item['default']);
-        }
-        unset($item);
-        return array_values($defaultValues);
-    }
-
     private function getPropertyIdsByType(int $typeId): array {
         if ($typeId <= 0) {
             return [];
@@ -1272,11 +1195,11 @@ class ModelPropertyLifecycle {
             return [];
         }
         $fields = SafeMySQL::gi()->getOne(
-            'SELECT fields FROM ?n WHERE type_id = ?i',
+            'SELECT fields FROM ?n WHERE type_id = ?i FOR UPDATE',
             Constants::PROPERTY_TYPES_TABLE,
             $typeId
         );
-        return $this->normalizeTypeFields($fields);
+        return PropertyFieldContract::decodeFieldList($fields);
     }
 
     private function applyRuntimeConfig(string $scope, array $context = []): array {
@@ -1324,17 +1247,6 @@ class ModelPropertyLifecycle {
         }
 
         return array_values($payload);
-    }
-
-    private function normalizeStoredFields(mixed $payload, array $typeFields, bool $defaultMode, array $propertyData): array {
-        return $defaultMode
-            ? PropertyFieldContract::normalizeDefaultFieldsForStorage($payload, $typeFields, $propertyData, $payload)
-            : PropertyFieldContract::normalizeValueFieldsForStorage(
-                $payload,
-                $propertyData['default_values'] ?? [],
-                $typeFields,
-                $propertyData
-            );
     }
 
     private function normalizeFieldItem(array $sourceItem, array $fieldDefinition, bool $defaultMode, array $propertyData): array {
@@ -1534,8 +1446,4 @@ class ModelPropertyLifecycle {
         return is_scalar($sourceValue) ? (string) $sourceValue : '';
     }
 
-    private function normalizedPayloadsEqual(array $left, array $right): bool {
-        return json_encode(array_values($left), JSON_UNESCAPED_UNICODE)
-            === json_encode(array_values($right), JSON_UNESCAPED_UNICODE);
-    }
 }

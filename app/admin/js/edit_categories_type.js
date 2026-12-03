@@ -1,43 +1,43 @@
 /*Редактирование типа категорий*/
 $(document).ready(function () {
     setActiveNavLink('/admin/types_categories');
-    var checkBoxs = $('#features-tab-pane').find('input[type="checkbox"]');
+    const boxes = $('#features-tab-pane input[type="checkbox"]');
+    const direct = new Set(boxes.filter(':checked:enabled').map(function () { return this.value; }).get());
+    let inherited = new Set(boxes.filter(':disabled').map(function () { return this.value; }).get());
+    let request = 0;
+
+    function displayAssignments() {
+        boxes.each(function () {
+            const own = direct.has(this.value);
+            this.checked = own || inherited.has(this.value);
+            this.disabled = !own && inherited.has(this.value);
+        });
+    }
+    boxes.on('change', function () {
+        if (this.checked) {
+            direct.add(this.value);
+        } else {
+            direct.delete(this.value);
+        }
+        displayAssignments();
+    });
     $('#description-input').on('focus blur', function () {
         $(this).val($.trim(this.value));
     });
-    $('#type_edit').on('submit', function() {
-        checkBoxs.each(function () {
-            $(this).prop('disabled', false);
-        });
-    });
-    $('#type_id-input').on('change', function (event) {
-        var type_id = $(this).val();
-        checkBoxs.prop('disabled', false);
-        if (type_id) {
-            AppCore.sendAjaxRequest('/admin/getParentCategoriesType',
-                {
-                    type_id: type_id
-                },
-                'POST',
-                'json',
-                function (response) {
-                    if (typeof event.originalEvent !== 'undefined') {
-                        checkBoxs.prop('checked', false);
-                    }
-                    if (response.all_sets_ids) {
-                        checkBoxs.each(function () {
-                            if (response.all_sets_ids.includes($(this).val())) {
-                                $(this).prop('checked', true).prop('disabled', true);
-                            }
-                        });
-                    }
+    $('#type_id-input').on('change', function () {
+        const parentId = Number(this.value);
+        const currentRequest = ++request;
+        inherited = new Set();
+        displayAssignments();
+        if (parentId > 0) {
+            AppCore.sendAjaxRequest('/admin/getParentCategoriesType', {type_id: parentId}, 'POST', 'json', function (response) {
+                if (currentRequest === request) {
+                    inherited = new Set((response.all_sets_ids || []).map(String));
+                    displayAssignments();
                 }
-            );
-        } else if (typeof event.originalEvent !== 'undefined') {
-            checkBoxs.prop('checked', false);
+            });
         }
-    });
-    $('#type_id-input').change();
+    }).trigger('change');
     AppCore.setupTabEventListeners();
     AppCore.handleTabsFromUrl();    
 });

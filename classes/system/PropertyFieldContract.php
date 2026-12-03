@@ -53,24 +53,12 @@ final class PropertyFieldContract {
         }
 
         if ($payload !== [] && !isset($payload['type']) && !isset($payload['default']) && !isset($payload['value']) && !isset($payload['uid'])) {
-            $containsScalarItems = false;
-            foreach ($payload as $item) {
-                if (is_scalar($item) || $item === null) {
-                    $containsScalarItems = true;
-                    break;
+            foreach ($payload as &$item) {
+                if (is_string($item) && trim($item) !== '') {
+                    $item = ['type' => strtolower(trim($item))];
                 }
             }
-            if ($containsScalarItems) {
-                $normalized = [];
-                foreach (array_values($payload) as $item) {
-                    $type = strtolower(trim((string) $item));
-                    if ($type === '') {
-                        continue;
-                    }
-                    $normalized[] = ['type' => $type];
-                }
-                return $normalized;
-            }
+            unset($item);
         }
 
         if (isset($payload['type']) || isset($payload['default']) || isset($payload['value']) || isset($payload['uid'])) {
@@ -85,7 +73,7 @@ final class PropertyFieldContract {
         $normalized = [];
         $usedUids = [];
         foreach (array_values($decodedFields) as $index => $field) {
-            $type = strtolower(trim((string) ($field['type'] ?? $field ?? '')));
+            $type = strtolower(trim((string) ($field['type'] ?? '')));
             if ($type === '' || !self::isSupportedFieldType($type)) {
                 continue;
             }
@@ -131,6 +119,7 @@ final class PropertyFieldContract {
 
         $submittedByUid = self::indexByUid($submittedItems, false);
         $existingByUid = self::indexByUid($existingItems, false);
+        $existingByTypeUid = array_column(array_filter($existingItems, static fn(array $item) => isset($item['type_uid'])), null, 'type_uid');
         $explicitTypeUids = self::indexByUid($typeItems, false);
         $typeUids = array_column($typeDefinitions, null, 'uid');
         $normalized = [];
@@ -140,12 +129,12 @@ final class PropertyFieldContract {
             if ($uid === '') {
                 $uid = 'legacy_' . $index;
             }
-            $existingItem = self::valueFieldAt($existingByUid, $existingItems, $uid, $index);
+            $existingItem = $existingByUid[$uid] ?? $existingByTypeUid[$uid] ?? self::valueFieldAt($existingByUid, $existingItems, $uid, $index);
             // Old field types described positions only. The property definition owns their UIDs.
-            $legacySlot = $typeItems !== [] && !isset($explicitTypeUids[$uid]);
+            $legacySlot = $typeItems !== [] && (!isset($explicitTypeUids[$uid]) || preg_match('/^legacy_\d+$/D', $uid));
             if ($existingItem === null && $legacySlot) {
                 $candidate = $existingItems[$index] ?? [];
-                if (($candidate['type'] ?? '') === $fieldDefinition['type'] && !isset($typeUids[$candidate['uid'] ?? ''])) {
+                if (($candidate['type_uid'] ?? $uid) === $uid && ($candidate['type'] ?? '') === $fieldDefinition['type'] && !isset($typeUids[$candidate['uid'] ?? ''])) {
                     $existingItem = $candidate;
                 }
             }
@@ -160,10 +149,14 @@ final class PropertyFieldContract {
             }
             $existingItem ??= [];
             $submittedItem ??= $existingItem;
-            $normalized[] = self::normalizeDefaultFieldItem($submittedItem, [
+            $definition = self::normalizeDefaultFieldItem($submittedItem, [
                 'uid' => $propertyUid,
                 'type' => strtolower(trim((string) ($fieldDefinition['type'] ?? 'text'))) ?: 'text',
             ], $propertyMeta, $existingItem, $index);
+            if ($typeItems !== [] && $definition['uid'] !== $uid) {
+                $definition['type_uid'] = $uid;
+            }
+            $normalized[] = $definition;
         }
 
         return array_values($normalized);
@@ -215,6 +208,80 @@ final class PropertyFieldContract {
         }
 
         return array_values($runtime);
+    }
+
+    // Historical rows without UIDs follow the source schema, even after a reorder.
+    public static function identifyStoredFields(mixed $payload, array $sourceFields): array {
+        $items = self::decodeFieldList($payload);
+        foreach ($items as $index => &$item) {
+            if (trim((string) ($item['uid'] ?? '')) === '' && isset($sourceFields[$index]['uid'])) {
+                $item['uid'] = $sourceFields[$index]['uid'];
+            }
+        }
+        unset($item);
+        return $items;
+    }
+
+    // JSON object keys may be reordered by the database. Array positions and scalar types are significant.
+    public static function sameStoredValue(mixed $left, mixed $right): bool {
+        if ($left === $right) {
+            return true;
+        }
+        if (!is_array($left) || !is_array($right) || count($left) !== count($right)) {
+            return false;
+        }
+        foreach ($left as $key => $value) {
+            if (!array_key_exists($key, $right) || !self::sameStoredValue($value, $right[$key])) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    public static function rebuildStoredValues(mixed $payload, array $beforeDefaults, array $afterDefaults): array {
+        $stored = self::indexByUid(self::identifyStoredFields($payload, $beforeDefaults), false);
+        $before = self::indexByUid($beforeDefaults, false);
+        // A row matching the old default follows the new default. Extra UIDs can belong to a newer edit.
+        $inherited = array_diff_key($stored, $before) === [];
+        foreach ($stored as $uid => $item) {
+            if (!$inherited) {
+                break;
+            }
+            $previous = self::compactValueField([], $before[$uid]);
+            $inherited = self::sameStoredValue($item['value'] ?? $item['default'] ?? $previous['value'], $previous['value']);
+        }
+
+        $result = [];
+        foreach ($afterDefaults as $field) {
+            $uid = $field['uid'];
+            $item = $stored[$uid] ?? [];
+            $oldField = $before[$uid] ?? null;
+            if ($inherited || !$item) {
+                $result[] = self::compactValueField([], $field);
+            } elseif (($item['type'] ?? '') === $field['type'] && array_key_exists('value', $item)
+                && ($oldField === null || (
+                    $oldField['type'] === $field['type']
+                    && $oldField['multiple'] === $field['multiple']
+                    && $oldField['field_multiple'] === $field['field_multiple']
+                    && $oldField['repeatable_property'] === $field['repeatable_property']
+                    && self::sameStoredValue($oldField['fields'] ?? [], $field['fields'] ?? [])
+                    && self::sameStoredValue($oldField['options'] ?? [], $field['options'] ?? [])
+                ))) {
+                $result[] = ['uid' => $uid, 'type' => $field['type'], 'value' => $item['value']];
+            } else {
+                if ($oldField !== null && $oldField['type'] === $field['type']
+                    && $oldField['repeatable_property'] !== $field['repeatable_property']
+                    && array_key_exists('value', $item)
+                    && ($field['type'] === 'repeatable-group' || $field['field_multiple'])) {
+                    $value = $item['value'];
+                    $item['value'] = $field['repeatable_property']
+                        ? ($value === [] || $value === '' ? [] : [$value])
+                        : (is_array($value) ? ($value[0] ?? []) : $value);
+                }
+                $result[] = self::compactValueField($item, $field);
+            }
+        }
+        return $result;
     }
 
     // Only UID-less rows from older installations can identify a value by its position.
@@ -269,8 +336,13 @@ final class PropertyFieldContract {
         if (self::isChoiceType($type)) {
             $tokens = is_array($value) ? $value : [$value];
             $keys = array_column($field['options'], 'key');
-            return array_is_list($tokens) && (!empty($field['multiple']) || count($tokens) <= 1)
-                && array_all($tokens, static fn($token) => is_string($token) && ($token === '' || in_array($token, $keys, true)));
+            $validToken = static fn($token) => is_string($token) && ($token === '' || in_array($token, $keys, true));
+            if (!empty($field['repeatable_property']) && !empty($field['field_multiple'])) {
+                return array_is_list($tokens) && array_all($tokens, static fn($slot) => is_array($slot)
+                    ? array_is_list($slot) && array_all($slot, $validToken)
+                    : $validToken($slot));
+            }
+            return array_is_list($tokens) && (!empty($field['multiple']) || count($tokens) <= 1) && array_all($tokens, $validToken);
         }
         if ($type === 'repeatable-group') {
             $groups = empty($field['repeatable_property']) ? [$value] : $value;
@@ -361,7 +433,7 @@ final class PropertyFieldContract {
         $propertyName = self::normalizeDisplayText($propertyMeta['name'] ?? '');
         $required = self::toFlag($sourceItem['required'] ?? $existingItem['required'] ?? ($propertyMeta['is_required'] ?? 0));
         $repeatableProperty = self::toFlag($propertyMeta['is_multiple'] ?? 0);
-        $fieldMultiple = self::resolveMultipleFlag($type, $sourceItem['multiple'] ?? $existingItem['multiple'] ?? 0);
+        $fieldMultiple = self::resolveMultipleFlag($type, $sourceItem['field_multiple'] ?? $sourceItem['multiple'] ?? $existingItem['field_multiple'] ?? $existingItem['multiple'] ?? 0);
         $multiple = $repeatableProperty ? 1 : $fieldMultiple;
         $labelFallback = self::normalizeDisplayText($sourceItem['label'] ?? $existingItem['label'] ?? $propertyName);
         $titleFallback = self::normalizeDisplayText($sourceItem['title'] ?? $existingItem['title'] ?? '');
@@ -406,48 +478,16 @@ final class PropertyFieldContract {
             $normalized['default'] = self::normalizeDateRangeValue($sourceDefault, (bool) $fieldMultiple);
             return $normalized;
         }
-        $normalized['default'] = self::normalizeScalarOrList($sourceDefault, (bool) $multiple);
+        $storedScalar = ($existingItem['field_multiple'] ?? null) === $fieldMultiple
+            && ($existingItem['repeatable_property'] ?? null) === $repeatableProperty
+            && ($existingItem['type'] ?? null) === $type && ($existingItem['default'] ?? null) === $sourceDefault;
+        $normalized['default'] = $storedScalar ? $sourceDefault : self::normalizeScalarOrList($sourceDefault, (bool) $multiple);
         return $normalized;
     }
 
     private static function hydrateRuntimeField(array $defaultField, array $storedItem): array {
-        $runtime = $defaultField;
-        $type = (string) ($defaultField['type'] ?? '');
-        $repeatableProperty = !empty($defaultField['repeatable_property']);
-        if (self::isChoiceType((string) ($defaultField['type'] ?? ''))) {
-            $sourceValue = array_key_exists('value', $storedItem)
-                ? $storedItem['value']
-                : ($storedItem['default'] ?? ($defaultField['default'] ?? []));
-            if ($repeatableProperty && $type !== 'checkbox') {
-                $runtime['value'] = self::normalizeRepeatableChoiceValues($sourceValue, $defaultField);
-                return $runtime;
-            }
-            $runtime['value'] = self::normalizeChoiceValue(
-                $sourceValue,
-                $defaultField,
-                !empty($defaultField['multiple'])
-            );
-            return $runtime;
-        }
-
-        $sourceValue = array_key_exists('value', $storedItem)
-            ? $storedItem['value']
-            : ($storedItem['default'] ?? ($defaultField['default'] ?? ''));
-        if ($type === 'repeatable-group') {
-            $runtime['value'] = self::normalizeRepeatableGroupValue($sourceValue, $defaultField, $repeatableProperty);
-            return $runtime;
-        }
-        if ($type === 'date-range') {
-            $runtime['value'] = self::normalizeDateRangeValue($sourceValue, !empty($defaultField['multiple']), $repeatableProperty);
-            return $runtime;
-        }
-        if (in_array($type, ['file', 'image'], true)) {
-            $runtime['value'] = self::normalizeFileReferenceValue($sourceValue, !empty($defaultField['multiple']), $repeatableProperty);
-            return $runtime;
-        }
-
-        $runtime['value'] = self::normalizeScalarOrList($sourceValue, !empty($defaultField['multiple']), $repeatableProperty);
-        return $runtime;
+        $defaultField['value'] = self::compactValueField($storedItem, $defaultField)['value'];
+        return $defaultField;
     }
 
     private static function compactValueField(array $submittedItem, array $defaultField): array {
@@ -464,7 +504,10 @@ final class PropertyFieldContract {
             $sourceValue = array_key_exists('value', $submittedItem)
                 ? $submittedItem['value']
                 : ($submittedItem['default'] ?? ($defaultField['default'] ?? []));
-            if ($repeatableProperty && $type !== 'checkbox') {
+            if ($repeatableProperty) {
+                if (!array_key_exists('value', $submittedItem) && !empty($defaultField['field_multiple']) && $sourceValue !== []) {
+                    $sourceValue = [$sourceValue];
+                }
                 $normalized['value'] = self::normalizeRepeatableChoiceValues($sourceValue, $defaultField);
                 return $normalized;
             }
@@ -480,6 +523,9 @@ final class PropertyFieldContract {
             ? $submittedItem['value']
             : ($submittedItem['default'] ?? ($defaultField['default'] ?? ''));
         if ($type === 'repeatable-group') {
+            if ($repeatableProperty && !array_key_exists('value', $submittedItem) && $sourceValue !== []) {
+                $sourceValue = [$sourceValue];
+            }
             $normalized['value'] = self::normalizeRepeatableGroupValue($sourceValue, $defaultField, $repeatableProperty);
             return $normalized;
         }
@@ -492,7 +538,9 @@ final class PropertyFieldContract {
             return $normalized;
         }
 
-        $normalized['value'] = self::normalizeScalarOrList($sourceValue, !empty($defaultField['multiple']), $repeatableProperty);
+        $normalized['value'] = !array_key_exists('value', $submittedItem) && $sourceValue === $defaultField['default']
+            ? $sourceValue
+            : self::normalizeScalarOrList($sourceValue, !empty($defaultField['multiple']), $repeatableProperty);
         return $normalized;
     }
 
@@ -734,17 +782,14 @@ final class PropertyFieldContract {
     }
 
     private static function normalizeRepeatableChoiceValues(mixed $sourceValue, array $defaultField): array {
-        if (!is_array($sourceValue)) {
-            $tokens = self::normalizeChoiceTokens($sourceValue);
-            $tokens = self::normalizeLegacyChoiceTokens($tokens, (array) ($defaultField['options'] ?? []));
-            return $tokens === [] ? [] : [reset($tokens)];
+        if ($sourceValue === null || $sourceValue === '') {
+            return [];
         }
-
         $normalized = [];
-        foreach ($sourceValue as $item) {
-            $tokens = self::normalizeChoiceTokens($item);
-            $tokens = self::normalizeLegacyChoiceTokens($tokens, (array) ($defaultField['options'] ?? []));
-            $normalized[] = $tokens === [] ? '' : (string) reset($tokens);
+        $multiple = !empty($defaultField['field_multiple']);
+        foreach (is_array($sourceValue) ? $sourceValue : (array) $sourceValue as $item) {
+            $tokens = self::normalizeChoiceValue($item, $defaultField, $multiple);
+            $normalized[] = $multiple ? $tokens : ($tokens[0] ?? '');
         }
 
         return array_values($normalized);
@@ -1091,7 +1136,7 @@ final class PropertyFieldContract {
     }
 
     private static function normalizeFileReferenceValue(mixed $value, bool $multiple, bool $preservePositions = false): string|array {
-        if ($multiple && is_array($value) && self::containsNestedArray($value)) {
+        if ($multiple && is_array($value) && ($preservePositions || self::containsNestedArray($value))) {
             $normalizedTree = self::normalizeNestedFileReferenceTree($value, $preservePositions);
             return is_array($normalizedTree) ? $normalizedTree : [];
         }

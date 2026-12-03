@@ -4,6 +4,7 @@ use classes\plugins\SafeMySQL;
 use classes\system\Constants;
 use classes\system\ContentApiService;
 use classes\system\OperationResult;
+use classes\system\SysClass;
 
 // @ee-align 257 | @ee-flow 11>3>8 | @ee-intent test the content API against an isolated installation
 if (PHP_SAPI !== 'cli') {
@@ -86,6 +87,52 @@ try {
     }
     $missing = $api->createEntity('page', ['category_id' => $category, 'title' => $name . '-incomplete', 'language_code' => $lang]);
     expectContent($missing->getCode() === 'validation_error' && ($missing->getContext()['uid'] ?? '') === 'price', 'Required field omitted on creation.');
+
+    $worker = SysClass::getModelObject('admin', 'm_property_lifecycle');
+    $properties = SysClass::getModelObject('admin', 'm_properties');
+    $otherLanguage = $lang === 'RU' ? 'EN' : 'RU';
+    $translated = $insert(Constants::CATEGORIES_TABLE, array_replace($entityData, ['language_code' => $otherLanguage, 'type_id' => $type]));
+    $translatedPage = $insert(Constants::PAGES_TABLE, array_replace($entityData, ['language_code' => $otherLanguage, 'category_id' => $translated]));
+    $stats = $worker->syncPropertySetChange($set, [], [$property]);
+    expectContent($stats['inserted_values'] === 2 && $stats['deleted_values'] === 0, 'Replaying a stale set removal changed current membership.');
+    $fieldsFor = static function (int $id, string $owner, string $language) use ($properties, $set, $property): array {
+        $row = $properties->getPropertyValuesForEntity($id, $owner, $property, $set, $language);
+        return array_column($row['fields'] ?? [], 'value', 'uid');
+    };
+    expectContent($fieldsFor($page, 'page', $lang)['price'] === '0', 'Set rebuild overwrote an edited price.');
+    expectContent($fieldsFor($translatedPage, 'page', $otherLanguage)['sku'] === 'default', 'Missing page defaults in owner language.');
+    expectContent($fieldsFor($translatedPage, 'page', $lang) === [], 'Page defaults leaked into another language.');
+    $addressedPage = $address + ['entity_type' => 'page', 'entity_id' => $page];
+    expectContent($properties->updatePropertiesValueEntities($addressedPage, $lang, true)->getCode() === 'noop'
+        && $fieldsFor($page, 'page', $lang)['price'] === '0', 'Initialization overwrote an existing value.');
+    $repeat = $worker->syncCategoryTypeChange($type, [], []);
+    expectContent($repeat['inserted_values'] === 0 && $repeat['deleted_values'] === 0, 'Repeat reconciliation changed existing rows.');
+
+    $before = $properties->getPropertyData($property, $lang);
+    $db->query("UPDATE ?n SET entity_type = 'page' WHERE property_id = ?i", Constants::PROPERTIES_TABLE, $property);
+    $result = $worker->rebuildProperty($property, $before, array_replace($before, ['entity_type' => 'page']));
+    expectContent($result['property_values_deleted'] === 2 && $fieldsFor($translated, 'category', $otherLanguage) === [],
+        'Narrowing applicability missed a category in another language.');
+    expectContent($fieldsFor($translatedPage, 'page', $otherLanguage)['sku'] === 'default' && $fieldsFor($page, 'page', $lang)['price'] === '0',
+        'Narrowing applicability lost a valid page value.');
+
+    $roleOnlySet = $insert(Constants::PROPERTY_SETS_TABLE, array_replace($named, ['name' => $name . '-profile']));
+    $db->query("UPDATE ?n SET entity_type = 'all' WHERE property_id = ?i", Constants::PROPERTIES_TABLE, $property);
+    $insert(Constants::PROPERTY_SET_TO_PROPERTIES_TABLE, ['set_id' => $roleOnlySet, 'property_id' => $property]);
+    $userId = (int) $db->getOne('SELECT user_id FROM ?n ORDER BY user_id LIMIT 1', Constants::USERS_TABLE);
+    $userRole = (int) $db->getOne('SELECT user_role FROM ?n WHERE user_id = ?i', Constants::USERS_TABLE, $userId);
+    $insert(Constants::USER_ROLE_TO_PROPERTY_SET_TABLE, ['role_id' => $userRole, 'set_id' => $roleOnlySet]);
+    $unlinked = $insert(Constants::PROPERTY_VALUES_TABLE, ['entity_type' => 'user', 'entity_id' => $userId, 'language_code' => $lang,
+        'set_id' => $roleOnlySet, 'property_id' => $property, 'property_values' => '[]']);
+    $failedChange = $properties->replacePropertySetMembers($roleOnlySet, [2147483647]);
+    expectContent($failedChange->isFailure() && $db->getOne('SELECT 1 FROM ?n WHERE set_id = ?i AND property_id = ?i',
+        Constants::PROPERTY_SET_TO_PROPERTIES_TABLE, $roleOnlySet, $property), 'Failed replacement partially unlinked the old set.');
+    $removed = $properties->deletePropertiesFromSet($roleOnlySet, [$property]);
+    expectContent($removed->isSuccess() && $removed->getData()['lifecycle']['deleted_values'] === 1,
+        'Removing a field through the model missed the role-only set.');
+    $pruned = $worker->syncPropertySetChange($roleOnlySet, [], [$property]);
+    expectContent($pruned['deleted_values'] === 0 && !$db->getOne('SELECT 1 FROM ?n WHERE value_id = ?i', Constants::PROPERTY_VALUES_TABLE, $unlinked),
+        'Removing a field from a role-only set left a stored profile value.');
     expectContent((bool) $db->getOne('SELECT @@session.in_transaction'), 'Content API committed the outer test transaction.');
 } finally {
     $db->query('ROLLBACK');

@@ -96,6 +96,43 @@ foreach ([
     expectFields($validate($good) && !$validate($bad), 'Invalid calendar or time validation: ' . $type);
 }
 
+$mixedType = PropertyFieldContract::normalizeTypeFields(['text', ['type' => 'number', 'uid' => 'amount']]);
+expectFields(array_column($mixedType, 'uid') === ['legacy_0', 'amount'], 'Mixed legacy type list dropped a named field.');
+$legacyNames = [['uid' => 'phone', 'type' => 'text', 'default' => '111'], ['uid' => 'office', 'type' => 'text', 'default' => 'R']];
+$owned = PropertyFieldContract::normalizeDefaultFieldsForStorage($legacyNames, ['text', 'text'], [], $legacyNames);
+$reordered = [['uid' => 'legacy_1', 'type' => 'text'], ['uid' => 'legacy_0', 'type' => 'text']];
+$mapped = PropertyFieldContract::normalizeDefaultFieldsForStorage($owned, $reordered, [], $owned);
+expectFields(array_column($mapped, 'default', 'uid') === ['office' => 'R', 'phone' => '111'], 'Making legacy type UIDs explicit broke property-owned UIDs.');
+expectFields($mapped === PropertyFieldContract::normalizeDefaultFieldsForStorage($mapped, $reordered, [], $mapped), 'Rebuilding the reordered legacy schema is unstable.');
+expectFields(PropertyFieldContract::sameStoredValue(['value' => '0', 'type' => 'text'], ['type' => 'text', 'value' => '0'])
+    && !PropertyFieldContract::sameStoredValue(['01', '0'], ['0', '01'])
+    && !PropertyFieldContract::sameStoredValue(['value' => '0'], ['value' => 0]), 'JSON object ordering or strict scalar comparison is incorrect.');
+$htmlDefault = PropertyFieldContract::normalizeDefaultFieldsForStorage([['uid' => 'sample', 'type' => 'text', 'default' => 'A&amp;amp;B']]);
+$storedDefault = PropertyFieldContract::normalizeDefaultFieldsForStorage($htmlDefault, [], [], $htmlDefault);
+expectFields($storedDefault === $htmlDefault && PropertyFieldContract::rebuildStoredValues([], [], $storedDefault)[0]['value'] === 'A&amp;B', 'Rebuild decoded a stored default twice.');
+
+$choices = [['key' => 'a', 'label' => 'A'], ['key' => 'b', 'label' => 'B']];
+$repeatable = ['is_multiple' => 1];
+$multiFields = [
+    ['type' => 'checkbox', 'uid' => 'boxes', 'options' => $choices, 'default' => ['a', 'b']],
+    ['type' => 'select', 'uid' => 'select', 'multiple' => 1, 'options' => $choices],
+    ['type' => 'select', 'uid' => 'single', 'multiple' => 0, 'options' => $choices],
+    ['type' => 'file', 'uid' => 'images'],
+];
+$grouped = [['a', 'b'], [], ['b']];
+$rowValues = ['boxes' => $grouped, 'select' => $grouped, 'single' => ['a', '', 'a'], 'images' => ['12', '', '12']];
+$submitted = [];
+foreach ($rowValues as $uid => $value) {
+    $submitted[] = ['uid' => $uid, 'value' => $value];
+}
+$multiDefaults = PropertyFieldContract::normalizeDefaultFieldsForStorage($multiFields, [], $repeatable);
+$saved = PropertyFieldContract::normalizeValueFieldsForStorage($submitted, $multiDefaults, [], $repeatable);
+$multiRuntime = PropertyFieldContract::buildRuntimeFields($multiDefaults, $saved, [], $repeatable);
+expectFields(array_column($multiRuntime, 'value', 'uid') === $rowValues, 'Composite choices or repeated file IDs lost their original slot.');
+expectFields(PropertyFieldContract::validateApiFields($submitted, $multiRuntime, false, [])->isSuccess(), 'API rejected the canonical composite value.');
+$newRuntime = PropertyFieldContract::buildRuntimeFields($multiDefaults, [], [], $repeatable);
+expectFields($newRuntime[0]['value'] === [['a', 'b']] && $newRuntime[2]['field_multiple'] === 0, 'Property repeatability changed the default selection or the field cardinality.');
+
 // Use a root without application models to exercise the real model factory.
 define('ENV_SITE_PATH', __DIR__ . '/');
 define('ENV_APP_DIRECTORY', 'app');

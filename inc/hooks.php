@@ -360,8 +360,11 @@ ee_add_core_hook('preUpdatePropertiesValueEntities', 'preUpdatePropertiesHandler
  */
 ee_add_core_hook('afterUpdatePropertySetComposition', 'syncEntitiesOnSetUpdate');
 ee_add_core_hook('afterUpdatePropertySetComposition', 'clearPublicHtmlCacheAfterContentMutation', 50);
-ee_add_core_hook('afterPropertyLifecycleRebuild', 'afterPropertyLifecycleRebuildFiltersHandler');
-ee_add_core_hook('afterPropertyTypeLifecycleRebuild', 'afterPropertyTypeLifecycleRebuildFiltersHandler');
+// Collect existing owners before obsolete values are deleted. The indexes read committed data at shutdown.
+ee_add_core_hook('beforePropertyLifecycleRebuild', 'afterPropertyLifecycleRebuildFiltersHandler');
+ee_add_core_hook('beforePropertyTypeLifecycleRebuild', 'afterPropertyTypeLifecycleRebuildFiltersHandler');
+ee_add_core_hook('afterPropertySetLifecycleRebuild', 'clearPublicHtmlCacheAfterContentMutation', 50);
+ee_add_core_hook('afterCategoryTypeLifecycleRebuild', 'clearPublicHtmlCacheAfterContentMutation', 50);
 ee_add_core_hook('afterPropertyLifecycleRebuild', 'clearPublicHtmlCacheAfterContentMutation', 50);
 ee_add_core_hook('afterPropertyTypeLifecycleRebuild', 'clearPublicHtmlCacheAfterContentMutation', 50);
 ee_add_core_hook('afterUpdatePropertyData', 'afterUpdatePropertySearchHandler');
@@ -765,11 +768,17 @@ function getAffectedCategoryIdsByPropertyIds(array $propertyIds): array {
  * @param array $addedPropertyIds     ID добавленных свойств
  * @param array $deletedPropertyIds   ID удаленных свойств
  */
-function syncEntitiesOnSetUpdate(int $setId, array $addedPropertyIds, array $deletedPropertyIds): void {
+function syncEntitiesOnSetUpdate(int $setId, array $addedPropertyIds, array $deletedPropertyIds, bool $alreadyDispatched = false): void {
+    if ($alreadyDispatched) {
+        return;
+    }
     try {
         $propertyLifecycle = SysClass::getModelObject('admin', 'm_property_lifecycle');
         if ($propertyLifecycle) {
-            $propertyLifecycle->dispatchPropertySetSync($setId, $addedPropertyIds, $deletedPropertyIds);
+            $sync = $propertyLifecycle->dispatchPropertySetSync($setId, $addedPropertyIds, $deletedPropertyIds);
+            if (empty($sync['success'])) {
+                throw new RuntimeException(implode(', ', $sync['errors'] ?? ['property_set_sync_failed']));
+            }
             return;
         }
         $objectModelProperties = SysClass::getModelObject('admin', 'm_properties');
@@ -821,6 +830,7 @@ function syncEntitiesOnSetUpdate(int $setId, array $addedPropertyIds, array $del
             'deletedPropertyIds' => $deletedPropertyIds,
             'trace' => $e->getTraceAsString(),
         ]);
+        throw $e;
     }
 }
 
@@ -838,7 +848,10 @@ function updateCategoriesTypeSetsHandler(int $typeId, array $setIds, array $allT
     try {
         $propertyLifecycle = SysClass::getModelObject('admin', 'm_property_lifecycle');
         if ($propertyLifecycle) {
-            $propertyLifecycle->dispatchCategoryTypeSync($typeId, $setIds, $allTypeIds);
+            $sync = $propertyLifecycle->dispatchCategoryTypeSync($typeId, $setIds, $allTypeIds);
+            if (($sync['success'] ?? true) === false || !empty($sync['errors'])) {
+                throw new \RuntimeException('Category type lifecycle failed: ' . json_encode($sync['errors'] ?? []));
+            }
             return;
         }
         $objectModelCategoriesTypes = SysClass::getModelObject('admin', 'm_categories_types');
@@ -874,6 +887,7 @@ function updateCategoriesTypeSetsHandler(int $typeId, array $setIds, array $allT
         new ErrorLogger('Hook error (updateCategoriesTypeSetsHandler): ' . $e->getMessage(), __FUNCTION__, 'hook_error', [
             'typeId' => $typeId, 'setIds' => $setIds, 'allTypeIds' => $allTypeIds, 'trace' => $e->getTraceAsString()
         ]);
+        throw $e;
     }
 }
 
@@ -971,6 +985,7 @@ function afterUpdateCategoryDataHandler(int $categoryId, array $categoryData, st
             new ErrorLogger('Hook error (afterUpdateCategoryDataHandler - type change): ' . $e->getMessage(), __FUNCTION__, 'hook_error', [
                 'category_id' => $categoryId, 'trace' => $e->getTraceAsString()
             ]);
+            throw $e;
         }
     }
 }
@@ -984,26 +999,20 @@ function afterUpdatePageDataHandler(int $pageId, array $pageData, string $method
     }
     $newCategoryId = (int) ($pageData['category_id'] ?? 0);
     $oldCategoryId = (int) ($pageData['old_category_id'] ?? 0);
-    if ($pageId <= 0 || $newCategoryId <= 0 || $oldCategoryId <= 0 || $newCategoryId === $oldCategoryId) {
+    if ($pageId <= 0 || !array_key_exists('old_category_id', $pageData) || $newCategoryId === $oldCategoryId) {
         return;
     }
     try {
-        $languageCode = (string) ($pageData['language_code'] ?? ENV_DEF_LANG);
         $objectModelCategories = SysClass::getModelObject('admin', 'm_categories');
         $objectModelCategoriesTypes = SysClass::getModelObject('admin', 'm_categories_types');
         $objectModelProperties = SysClass::getModelObject('admin', 'm_properties');
         if (!$objectModelCategoriesTypes || !$objectModelCategories || !$objectModelProperties) {
             throw new \Exception('Не удалось получить одну из моделей для синхронизации страницы');
         }
-        $newTypeId = (int) $objectModelCategories->getCategoryTypeId($newCategoryId, $languageCode);
-        if ($newTypeId <= 0) {
-            return;
-        }
-        $setIdsForNewType = $objectModelCategoriesTypes->getCategoriesTypeSetsData([$newTypeId]);
         $objects['objectModelProperties'] = $objectModelProperties;
         $objects['objectModelCategoriesTypes'] = $objectModelCategoriesTypes;
         $objects['objectModelCategories'] = $objectModelCategories;
-        updatePropertiesForAnEntity([$newCategoryId], [['page_id' => $pageId]], $setIdsForNewType, $objects);
+        updatePropertiesForAnEntity([], [$pageId], [], $objects);
     } catch (\Throwable $e) {
         new ErrorLogger('Hook error (afterUpdatePageDataHandler): ' . $e->getMessage(), __FUNCTION__, 'hook_error', [
             'page_id' => $pageId,
@@ -1011,6 +1020,7 @@ function afterUpdatePageDataHandler(int $pageId, array $pageData, string $method
             'old_category_id' => $oldCategoryId,
             'trace' => $e->getTraceAsString(),
         ]);
+        throw $e;
     }
 }
 
@@ -1306,6 +1316,7 @@ function afterPropertyLifecycleRebuildFiltersHandler(int $propertyId, array $bef
     }
     $categoryIds = getAffectedCategoryIdsByPropertyIds([$propertyId]);
     if ($categoryIds !== []) {
+        scheduleSearchBranchReindexResolved($categoryIds);
         scheduleCategoryFiltersRefreshResolved($categoryIds);
     }
 }
@@ -1328,6 +1339,7 @@ function afterPropertyTypeLifecycleRebuildFiltersHandler(int $typeId, array $bef
     }
     $categoryIds = getAffectedCategoryIdsByPropertyIds($propertyIds);
     if ($categoryIds !== []) {
+        scheduleSearchBranchReindexResolved($categoryIds);
         scheduleCategoryFiltersRefreshResolved($categoryIds);
     }
 }
@@ -1344,7 +1356,8 @@ function updatePropertiesForAnEntity(
     array $models,
     ?int $changedSetId = null,
     array $addedPropertyIds = [],
-    array $deletedPropertyIds = []
+    array $deletedPropertyIds = [],
+    ?int $onlyPropertyId = null
 ): array {
     $categoryIds = array_values(array_unique(array_filter(
         array_map('intval', $allCategoriesIds),
@@ -1378,14 +1391,6 @@ function updatePropertiesForAnEntity(
         array_map('intval', $allRequiredSetIds),
         static fn(int $id): bool => $id > 0
     )));
-    $addedPropertyIds = array_values(array_unique(array_filter(
-        array_map('intval', $addedPropertyIds),
-        static fn(int $id): bool => $id > 0
-    )));
-    $deletedPropertyIds = array_values(array_unique(array_filter(
-        array_map('intval', $deletedPropertyIds),
-        static fn(int $id): bool => $id > 0
-    )));
     $changedSetId = ($changedSetId !== null && $changedSetId > 0) ? $changedSetId : null;
     $runtimeConfig = Hook::filter('propertyLifecycleRuntimeConfig', [
         'chunk_size' => 200,
@@ -1405,187 +1410,92 @@ function updatePropertiesForAnEntity(
         @set_time_limit((int) $runtimeConfig['set_time_limit']);
     }
 
-    $requiredSetsByCategory = [];
-    $requiredSetsByPage = [];
-
-    if (!empty($requiredSetIds)) {
-        $entitiesData = $models['objectModelCategoriesTypes']->getCategorySetPageData($requiredSetIds);
-        foreach ($entitiesData as $entity) {
-            $categoryId = (int) ($entity['category_id'] ?? 0);
-            $setId = (int) ($entity['set_id'] ?? 0);
-            if ($categoryId <= 0 || $setId <= 0 || !in_array($categoryId, $categoryIds, true)) {
-                continue;
-            }
-            $requiredSetsByCategory[$categoryId][$setId] = true;
-
-            $pageId = (int) ($entity['page_id'] ?? 0);
-            if ($pageId > 0 && in_array($pageId, $pageIds, true)) {
-                $requiredSetsByPage[$pageId][$setId] = true;
-            }
-        }
-    }
-
-    foreach ($categoryIds as $categoryId) {
-        $requiredSetsByCategory[$categoryId] = array_keys($requiredSetsByCategory[$categoryId] ?? []);
-    }
-    foreach ($pageIds as $pageId) {
-        $requiredSetsByPage[$pageId] = array_keys($requiredSetsByPage[$pageId] ?? []);
-    }
-
-    $valueIdsToDelete = [];
-    $existingValuesMap = [];
-    $scanExistingProps = function (array $entityIds, string $entityType) use (
-        $chunkSize,
-        $models,
-        $requiredSetsByCategory,
-        $requiredSetsByPage,
-        $changedSetId,
-        $deletedPropertyIds,
-        &$valueIdsToDelete,
-        &$existingValuesMap
-    ): void {
-        foreach (array_chunk($entityIds, $chunkSize) as $entityIdsChunk) {
-            if (empty($entityIdsChunk)) {
-                continue;
-            }
-            $currentProps = $models['objectModelProperties']->getPropertiesValuesForEntity($entityIdsChunk, $entityType);
-            foreach ($currentProps as $prop) {
-                $valueId = (int) ($prop['value_id'] ?? 0);
-                $entityId = (int) ($prop['entity_id'] ?? 0);
-                $setId = (int) ($prop['set_id'] ?? 0);
-                $propertyId = (int) ($prop['property_id'] ?? 0);
-                if ($valueId <= 0 || $entityId <= 0 || $setId <= 0 || $propertyId <= 0) {
-                    continue;
+    // Resolve each owner's actual type and language when the job runs.
+    $db = SafeMySQL::gi();
+    $properties = $models['objectModelProperties'];
+    $types = $models['objectModelCategoriesTypes'];
+    $sets = [];
+    $expectedByType = [];
+    $filterCategories = [];
+    foreach (['category' => $categoryIds, 'page' => $pageIds] as $entityType => $ids) {
+        foreach (array_chunk($ids, $chunkSize) as $chunk) {
+            $owners = $entityType === 'category'
+                ? $db->getAll('SELECT category_id AS entity_id, category_id, type_id, language_code
+                    FROM ?n WHERE category_id IN (?a)', Constants::CATEGORIES_TABLE, $chunk)
+                : $db->getAll('SELECT p.page_id AS entity_id, p.category_id, c.type_id, p.language_code
+                    FROM ?n AS p LEFT JOIN ?n AS c ON c.category_id = p.category_id
+                    WHERE p.page_id IN (?a)', Constants::PAGES_TABLE, Constants::CATEGORIES_TABLE, $chunk);
+            $byLanguage = [];
+            foreach ($owners as $owner) {
+                $byLanguage[$owner['language_code']][(int) $owner['entity_id']] = $owner;
+                if ((int) $owner['category_id'] > 0) {
+                    $filterCategories[(int) $owner['category_id']] = true;
                 }
-
-                $requiredSets = $entityType === 'category'
-                    ? ($requiredSetsByCategory[$entityId] ?? [])
-                    : ($entityType === 'page' ? ($requiredSetsByPage[$entityId] ?? []) : []);
-
-                $mustDelete = !in_array($setId, $requiredSets, true);
-                if (!$mustDelete && $changedSetId !== null && $setId === $changedSetId && !empty($deletedPropertyIds)) {
-                    $mustDelete = in_array($propertyId, $deletedPropertyIds, true);
-                }
-
-                if ($mustDelete) {
-                    $valueIdsToDelete[$valueId] = $valueId;
-                    continue;
-                }
-
-                $existingValuesMap[$entityType][$entityId][$setId][$propertyId] = true;
             }
-        }
-    };
 
-    $scanExistingProps($categoryIds, 'category');
-    $scanExistingProps($pageIds, 'page');
-
-    if (!empty($valueIdsToDelete)) {
-        foreach (array_chunk(array_values($valueIdsToDelete), $chunkSize) as $valueIdsChunk) {
-            $models['objectModelProperties']->deletePropertyValues($valueIdsChunk);
-            $result['deleted_values'] += count($valueIdsChunk);
-        }
-    }
-
-    if (empty($requiredSetIds)) {
-        if (!empty($categoryIds)) {
-            scheduleCategoryFiltersRefreshResolved($categoryIds);
-        }
-        return $result;
-    }
-
-    $setsData = $models['objectModelProperties']->getPropertySetsData(
-        false,
-        'set_id IN (' . implode(',', $requiredSetIds) . ')'
-    )['data'] ?? [];
-    if (empty($setsData)) {
-        if (!empty($categoryIds)) {
-            scheduleCategoryFiltersRefreshResolved($categoryIds);
-        }
-        return $result;
-    }
-
-    $prepareDefaultValues = static function (string $defaultValues): string {
-        if (trim($defaultValues) === '') {
-            return '[]';
-        }
-        $decoded = json_decode($defaultValues, true);
-        if (!is_array($decoded)) {
-            return '[]';
-        }
-        foreach ($decoded as &$item) {
-            if (!is_array($item)) {
-                continue;
-            }
-            if (!array_key_exists('value', $item)) {
-                $item['value'] = $item['default'] ?? null;
-            }
-            unset($item['default']);
-        }
-        return json_encode($decoded, JSON_UNESCAPED_UNICODE) ?: '[]';
-    };
-
-    $insertMissingValues = function (int $entityId, string $entityType, array $entitySetIds) use (
-        $setsData,
-        $models,
-        $prepareDefaultValues,
-        $changedSetId,
-        $addedPropertyIds,
-        &$existingValuesMap,
-        &$result
-    ): void {
-        foreach ($entitySetIds as $setId) {
-            if ($changedSetId !== null && $setId !== $changedSetId) {
-                continue;
-            }
-            if (empty($setsData[$setId]['properties']) || !is_array($setsData[$setId]['properties'])) {
-                continue;
-            }
-            foreach ($setsData[$setId]['properties'] as $property) {
-                $propertyId = (int) ($property['property_id'] ?? 0);
-                if ($propertyId <= 0) {
-                    continue;
-                }
-
-                $propertyEntityType = (string) ($property['property_entity_type'] ?? 'all');
-                if ($propertyEntityType !== 'all' && $propertyEntityType !== $entityType) {
-                    continue;
-                }
-
-                if ($changedSetId !== null) {
-                    if (empty($addedPropertyIds) || !in_array($propertyId, $addedPropertyIds, true)) {
+            foreach ($byLanguage as $language => $entities) {
+                $stored = [];
+                foreach ($properties->getPropertiesValuesForEntity(array_keys($entities), $entityType, $language) as $row) {
+                    if ($onlyPropertyId !== null && (int) $row['property_id'] !== $onlyPropertyId) {
                         continue;
                     }
+                    $stored[$row['entity_id']][$row['set_id']][$row['property_id']] = (int) $row['value_id'];
                 }
-
-                if (!empty($existingValuesMap[$entityType][$entityId][$setId][$propertyId])) {
-                    continue;
+                $toDelete = [];
+                foreach ($entities as $entityId => $owner) {
+                    $typeId = (int) $owner['type_id'];
+                    if (!isset($expectedByType[$entityType][$language][$typeId])) {
+                        $expected = [];
+                        foreach ($types->getCategoriesTypeSetsData($typeId) as $setId) {
+                            if ($changedSetId !== null && $setId !== $changedSetId) {
+                                continue;
+                            }
+                            $sets[$language][$setId] ??= $properties->getPropertySetData($setId, $language);
+                            foreach ($sets[$language][$setId]['properties'] ?? [] as $propertyId => $definition) {
+                                if ($onlyPropertyId !== null && $propertyId !== $onlyPropertyId) {
+                                    continue;
+                                }
+                                if (in_array($definition['property_entity_type'], [$entityType, 'all'], true)) {
+                                    $expected[$setId][$propertyId] = true;
+                                }
+                            }
+                        }
+                        $expectedByType[$entityType][$language][$typeId] = $expected;
+                    }
+                    $expected = $expectedByType[$entityType][$language][$typeId];
+                    $existing = $stored[$entityId] ?? [];
+                    foreach ($existing as $setId => $values) {
+                        if ($changedSetId !== null && $setId !== $changedSetId) {
+                            continue;
+                        }
+                        $obsolete = array_diff_key($values, $expected[$setId] ?? []);
+                        if ($obsolete !== []) {
+                            array_push($toDelete, ...array_values($obsolete));
+                            scheduleSearchEntityReindex($entityType, $entityId, $language);
+                        }
+                    }
+                    foreach ($expected as $setId => $members) {
+                        foreach (array_diff_key($members, $existing[$setId] ?? []) as $propertyId => $_) {
+                            $write = $properties->updatePropertiesValueEntities([
+                                'entity_type' => $entityType, 'entity_id' => $entityId,
+                                'set_id' => $setId, 'property_id' => $propertyId,
+                            ], $language, true);
+                            if ($write->isFailure()) {
+                                throw new RuntimeException($write->getCode() . ': ' . $write->getMessage());
+                            }
+                            if ($write->getCode() === 'insert') {
+                                $result['inserted_values']++;
+                            }
+                        }
+                    }
                 }
-
-                $fields = [
-                    'entity_id' => $entityId,
-                    'property_id' => $propertyId,
-                    'entity_type' => $entityType,
-                    'fields' => $prepareDefaultValues((string) ($property['default_values'] ?? '[]')),
-                    'set_id' => $setId,
-                ];
-                $writeResult = $models['objectModelProperties']->updatePropertiesValueEntities($fields);
-                if ($writeResult !== false) {
-                    $existingValuesMap[$entityType][$entityId][$setId][$propertyId] = true;
-                    $result['inserted_values']++;
+                foreach (array_chunk($toDelete, $chunkSize) as $obsolete) {
+                    $properties->deletePropertyValues($obsolete);
+                    $result['deleted_values'] += $db->affectedRows();
                 }
             }
         }
-    };
-
-    foreach ($categoryIds as $categoryId) {
-        $insertMissingValues($categoryId, 'category', $requiredSetsByCategory[$categoryId] ?? []);
     }
-    foreach ($pageIds as $pageId) {
-        $insertMissingValues($pageId, 'page', $requiredSetsByPage[$pageId] ?? []);
-    }
-    if (!empty($categoryIds)) {
-        scheduleCategoryFiltersRefreshResolved($categoryIds);
-    }
+    scheduleCategoryFiltersRefreshResolved(array_keys($filterCategories));
     return $result;
 }

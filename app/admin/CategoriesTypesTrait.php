@@ -195,9 +195,22 @@ trait CategoriesTypesTrait {
             $postData['property_set'] ??= [];
             $saveSucceeded = false;
             if (isset($postData['name']) && $postData['name']) {
+                $directSelectedSetIds = array_values(array_unique(array_filter(array_map('intval', (array) $postData['property_set']), static fn(int $id): bool => $id > 0)));
+                $typeModel = $this->models['m_categories_types'];
+                $oldSetIds = $typeModel->getDirectCategoriesTypeSetsData($typeId);
+                $savedType = $typeModel->getCategoriesTypeData($typeId) ?: [];
+                $parentId = (int) ($postData['parent_type_id'] ?? 0);
+                $parentEffectiveSetIds = $typeModel->getCategoriesTypeSetsData($parentId);
+                $previewDirectSetIds = $directSelectedSetIds;
+                $previewEffectiveSetIds = array_values(array_unique(array_merge($parentEffectiveSetIds, $directSelectedSetIds)));
+                sort($oldSetIds);
+                sort($directSelectedSetIds);
+                $parentChanged = (int) ($savedType['parent_type_id'] ?? 0) !== $parentId;
+                $setsChanged = $oldSetIds !== $directSelectedSetIds;
                 if (!$isLifecyclePreview) {
+                    $postData['type_id'] = $typeId;
                     $saveResult = $this->notifyOperationResult(
-                        $this->models['m_categories_types']->updateCategoriesTypeData($postData),
+                        $typeModel->updateCategoriesTypeData($postData, ENV_DEF_LANG, $directSelectedSetIds),
                         [
                             'success_message' => $this->lang['sys.saved'] ?? 'Тип категории сохранён',
                             'default_error_message' => $this->lang['sys.db_registration_error'] ?? 'Ошибка сохранения',
@@ -207,19 +220,7 @@ trait CategoriesTypesTrait {
                         $typeId = $saveResult->getId();
                         $saveSucceeded = true;
                     }
-                } else {
-                    $saveSucceeded = true;
                 }
-                $selectedSetIds = array_values(array_unique(array_filter(array_map('intval', $postData['property_set']), static fn(int $id): bool => $id > 0)));
-                $oldSetIds = array_values(array_unique(array_filter(array_map('intval', $postData['old_property_set'] ?? []), static fn(int $id): bool => $id > 0)));
-                $parentEffectiveSetIds = $this->models['m_categories_types']->getCategoriesTypeSetsData((int) ($postData['parent_type_id'] ?? 0));
-                $directSelectedSetIds = array_values(array_diff($selectedSetIds, $parentEffectiveSetIds));
-                $previewEffectiveSetIds = $selectedSetIds;
-                $previewDirectSetIds = $directSelectedSetIds;
-                sort($directSelectedSetIds);
-                sort($oldSetIds);
-                $parentChanged = (int) ($postData['old_parent_type_id'] ?? 0) !== (int) ($postData['parent_type_id'] ?? 0);
-                $setsChanged = $oldSetIds !== $directSelectedSetIds;
                 if (($isLifecyclePreview || $saveSucceeded) && ($parentChanged || $setsChanged)) {
                     if ($isLifecyclePreview) {
                         if (empty($typeId)) {
@@ -227,8 +228,8 @@ trait CategoriesTypesTrait {
                         } else {
                             $allTypeIdsPreview = $this->models['m_categories_types']->getAllTypeChildrensIds($typeId);
                             $allTypeIdsPreview[] = $typeId;
-                            $currentDescendantsEffectiveSetIds = $this->models['m_categories_types']->getCategoriesTypeSetsData(array_diff($allTypeIdsPreview, [$typeId]));
-                            $effectiveSetIdsPreview = array_values(array_unique(array_merge($selectedSetIds, $currentDescendantsEffectiveSetIds)));
+                            $descendantDirectSetIds = $typeModel->getDirectCategoriesTypeSetsData(array_diff($allTypeIdsPreview, [$typeId]));
+                            $effectiveSetIdsPreview = array_values(array_unique(array_merge($previewEffectiveSetIds, $descendantDirectSetIds)));
                             $lifecycleResult = $this->models['m_property_lifecycle']->dispatchCategoryTypeSync(
                                 $typeId,
                                 $effectiveSetIdsPreview,
@@ -254,31 +255,21 @@ trait CategoriesTypesTrait {
                             ]);
                         }
                     } else {
-                        $setSyncResult = $this->notifyOperationResult(
-                            $this->models['m_categories_types']->updateCategoriesTypeSetsData($typeId, $directSelectedSetIds),
-                            [
-                                'default_error_message' => 'Не удалось обновить связи типа категории с наборами свойств',
-                                'skip_success_notification' => true,
-                                'failure_code' => 'category_type_set_sync_failed',
-                            ]
-                        );
-                        if ($setSyncResult->isSuccess()) {
-                            $latestLifecycleJob = $this->models['m_property_lifecycle']->getLifecycleJobsData(
-                                'job_id DESC',
-                                "scope = 'category_type' AND target_id = " . (int) $typeId,
-                                0,
-                                1
-                            )['data'][0] ?? null;
-                            if (!empty($latestLifecycleJob) && ($latestLifecycleJob['status'] ?? '') === 'queued') {
-                                $message = 'Связи типа категории поставлены в очередь на пересчёт (job #' . (int) $latestLifecycleJob['job_id'] . ').';
-                            } else {
-                                $message = 'Связи типа категории и зависимые свойства пересчитаны';
-                            }
-                            ClassNotifications::addNotificationUser($this->logged_in, [
-                                'text' => $message,
-                                'status' => 'info'
-                            ]);
+                        $latestLifecycleJob = $this->models['m_property_lifecycle']->getLifecycleJobsData(
+                            'job_id DESC',
+                            "scope = 'category_type' AND target_id = " . (int) $typeId,
+                            0,
+                            1
+                        )['data'][0] ?? null;
+                        if (!empty($latestLifecycleJob) && ($latestLifecycleJob['status'] ?? '') === 'queued') {
+                            $message = 'Связи типа категории поставлены в очередь на пересчёт (job #' . (int) $latestLifecycleJob['job_id'] . ').';
+                        } else {
+                            $message = 'Связи типа категории и зависимые свойства пересчитаны';
                         }
+                        ClassNotifications::addNotificationUser($this->logged_in, [
+                            'text' => $message,
+                            'status' => 'info'
+                        ]);
                     }
                 }
                 if (!$isLifecyclePreview && $saveSucceeded && !$postData['type_id'])
@@ -305,7 +296,7 @@ trait CategoriesTypesTrait {
         } else {
             $get_all_types = $this->models['m_categories_types']->getAllTypes(false, false);
         }
-        $getCategoriesTypeSetsData = $isLifecyclePreview && !empty($previewEffectiveSetIds)
+        $getCategoriesTypeSetsData = $isLifecyclePreview
             ? $previewEffectiveSetIds
             : $this->models['m_categories_types']->getCategoriesTypeSetsData($typeId);
         $getDirectCategoriesTypeSetsData = $isLifecyclePreview
@@ -314,7 +305,7 @@ trait CategoriesTypesTrait {
         /* view */
         $this->view->set('type_data', $get_categories_types_data);
         $this->view->set('all_types', $get_all_types);
-        $this->view->set('propertySetsData', $this->models['m_properties']->getPropertySetsData('set_id ASC', false, 0, (10 * 10)));
+        $this->view->set('propertySetsData', $this->models['m_properties']->getPropertySetsData('set_id ASC', false, 0, PHP_INT_MAX));
         $this->view->set('categoriesTypeSetsData', $getCategoriesTypeSetsData);
         $this->view->set('directCategoriesTypeSetsData', $getDirectCategoriesTypeSetsData);
         $this->view->set('categoryTypeImpact', $this->models['m_property_lifecycle']->getCategoryTypeImpact((int) ($get_categories_types_data['type_id'] ?? 0)));

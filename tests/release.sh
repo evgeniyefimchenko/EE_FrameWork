@@ -55,6 +55,13 @@ php "$src/tests/upgrade-fixture.php" check "$src" "$state"
 php "$src/tests/api-keys.php" "--base-url=$url" "--fixture=$state"
 php "$src/tests/content-fields.php"
 php "$src/tests/content-fields-integration.php" "--test-root=$src"
+php "$src/tests/lifecycle-queue.php" "--test-root=$src"
+php "$src/tests/lifecycle-values.php" "--test-root=$src"
+php "$src/tests/lifecycle-types.php" "--test-root=$src"
+if php "$src/inc/cli.php" cron:lifecycle 0; then
+    echo 'Invalid lifecycle job ID was accepted' >&2
+    exit 1
+fi
 php "$src/tests/model-package.php" "$src" "$target"
 php "$src/inc/cli.php" ops:health-check >"$work/health.json"
 jq -e '.alerts_summary.critical == 0' "$work/health.json" >/dev/null

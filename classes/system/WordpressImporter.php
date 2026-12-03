@@ -736,8 +736,10 @@ class WordpressImporter extends BaseImporter {
             'type_id' => $existingTypeId > 0 ? $existingTypeId : 0,
             'name' => $finalName,
             'description' => $finalDescription,
-            'parent_type_id' => 0,
         ];
+        if ($this->normalizeSourceId($this->rowValue($row, ['parent_source_id', 'parent_type_source_id'], '')) === '') {
+            $typeData['parent_type_id'] = 0;
+        }
         $typeSaveResult = OperationResult::fromLegacy(
             $this->objectModelCategoriesTypes->updateCategoriesTypeData($typeData, $this->languageCode),
             ['false_message' => 'Failed to import category type: ' . $name]

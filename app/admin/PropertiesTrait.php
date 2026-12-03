@@ -355,7 +355,7 @@ trait PropertiesTrait {
                     } else {
                         $postData['fields'] = $encodedFields;
                         $saveResult = $this->notifyOperationResult(
-                            $this->models['m_properties']->updatePropertyTypeData($postData),
+                            $this->models['m_properties']->updatePropertyTypeData($postData, ENV_DEF_LANG, (int) $this->logged_in),
                             [
                                 'success_message' => $newEntity ? ($this->lang['sys.success'] ?? 'Сохранено') : ($this->lang['sys.saved'] ?? 'Сохранено'),
                                 'default_error_message' => $this->lang['sys.db_registration_error'] ?? 'Ошибка сохранения',
@@ -365,15 +365,8 @@ trait PropertiesTrait {
                         if ($saveResult->isSuccess()) {
                             $typeId = $saveResult->getId();
                             $saveSucceeded = true;
-                            if (!$newEntity) {
-                                $savedTypeData = $this->models['m_properties']->getTypePropertyData($typeId);
-                                $lifecycleResult = $this->models['m_property_lifecycle']->dispatchPropertyTypeRebuild(
-                                    $typeId,
-                                    $originalTypeData ?: $default_data,
-                                    $savedTypeData ?: [],
-                                    ['requested_by' => $this->logged_in]
-                                );
-                                $this->pushLifecycleNotification('Тип свойства пересчитан', $lifecycleResult);
+                            if (isset($saveResult->getContext()['lifecycle'])) {
+                                $this->pushLifecycleNotification('Тип свойства пересчитан', $saveResult->getContext()['lifecycle']);
                             }
                         }
                     }
@@ -487,7 +480,7 @@ trait PropertiesTrait {
                     }
                 } else {
                     $saveResult = $this->notifyOperationResult(
-                        $this->models['m_properties']->updatePropertyData($postData),
+                        $this->models['m_properties']->updatePropertyData($postData, ENV_DEF_LANG, (int) $this->logged_in),
                         [
                             'success_message' => $newEntity ? ($this->lang['sys.success'] ?? 'Сохранено') : ($this->lang['sys.saved'] ?? 'Сохранено'),
                             'default_error_message' => $this->lang['sys.db_registration_error'] ?? 'Ошибка сохранения',
@@ -497,15 +490,8 @@ trait PropertiesTrait {
                     if ($saveResult->isSuccess()) {
                         $propertyId = $saveResult->getId();
                         $saveSucceeded = true;
-                        if (!$newEntity) {
-                            $savedPropertyData = $this->models['m_properties']->getPropertyData($propertyId);
-                            $lifecycleResult = $this->models['m_property_lifecycle']->dispatchPropertyRebuild(
-                                $propertyId,
-                                $originalPropertyData ?: $defaultData,
-                                $savedPropertyData ?: [],
-                                ['requested_by' => $this->logged_in]
-                            );
-                            $this->pushLifecycleNotification('Свойство пересчитано', $lifecycleResult);
+                        if (isset($saveResult->getContext()['lifecycle'])) {
+                            $this->pushLifecycleNotification('Свойство пересчитано', $saveResult->getContext()['lifecycle']);
                         }
                     }
                 }
@@ -1634,40 +1620,13 @@ trait PropertiesTrait {
                         $this->pushLifecycleNotification('Набор свойств: предварительный расчёт', $lifecycleResult);
                     }
                 } else {
-                    if (!empty($propertiesToDelete)) {
-                        $deleteLinkResult = $this->notifyOperationResult(
-                            $this->models['m_properties']->deletePropertiesFromSet($setId, $propertiesToDelete),
-                            [
-                                'default_error_message' => 'Не удалось удалить свойства из набора',
-                                'skip_success_notification' => true,
-                                'failure_code' => 'property_set_unlink_failed',
-                            ]
-                        );
-                        if ($deleteLinkResult->isFailure()) {
-                            $propertiesToDelete = [];
-                        }
-                    }
-                    if (!empty($propertiesToAdd)) {
-                        $addLinkResult = $this->notifyOperationResult(
-                            $this->models['m_properties']->addPropertiesToSet($setId, $propertiesToAdd),
-                            [
-                                'default_error_message' => 'Не удалось добавить свойства в набор',
-                                'skip_success_notification' => true,
-                                'failure_code' => 'property_set_link_failed',
-                            ]
-                        );
-                        if ($addLinkResult->isFailure()) {
-                            $propertiesToAdd = [];
-                        }
-                    }
-                    if (!empty($propertiesToAdd) || !empty($propertiesToDelete)) {
-                        $lifecycleResult = $this->models['m_property_lifecycle']->dispatchPropertySetSync(
-                            $setId,
-                            $propertiesToAdd,
-                            $propertiesToDelete,
-                            ['requested_by' => $this->logged_in]
-                        );
-                        $this->pushLifecycleNotification('Набор свойств пересчитан', $lifecycleResult);
+                    $composition = $this->notifyOperationResult(
+                        $this->models['m_properties']->replacePropertySetMembers($setId, $newPropertyIds, ['requested_by' => $this->logged_in]),
+                        ['skip_success_notification' => true, 'default_error_message' => 'Не удалось сохранить состав набора']
+                    );
+                    $saveSucceeded = $composition->isSuccess();
+                    if ($saveSucceeded && isset($composition->getData()['lifecycle'])) {
+                        $this->pushLifecycleNotification('Набор свойств пересчитан', $composition->getData()['lifecycle']);
                     }
                 }
             }

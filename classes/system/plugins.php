@@ -2802,8 +2802,10 @@ class Plugins {
             $html .= '<div class="card-header" id="heading-' . $propertySet['set_id'] . '">';
             $html .= '<h2 class="mb-0">';
             $html .= '<input type="checkbox" id="checkbox-' . $propertySet['set_id'] . '" name="property_set[]"'
-                    . 'value="' . $propertySet['set_id'] . '" class="form-check-input me-2"'
-                    . (in_array($propertySet['set_id'], $categoriesTypeSetsData) ? "checked" : "") . '>';
+                    . ' value="' . $propertySet['set_id'] . '" class="form-check-input me-2"'
+                    . (in_array($propertySet['set_id'], $categoriesTypeSetsData) ? ' checked' : '')
+                    . (in_array($propertySet['set_id'], $categoriesTypeSetsData) && !in_array($propertySet['set_id'], $directCategoriesTypeSetsData) ? ' disabled' : '')
+                    . ' aria-labelledby="heading-' . $propertySet['set_id'] . '">';
             $html .= '<button class="btn btn-link" type="button" data-bs-toggle="collapse" data-bs-target="#collapse-' . $propertySet['set_id'] .
                     '" aria-expanded="true" aria-controls="collapse-' . $propertySet['set_id'] . '">';
             $html .= $propertySet['name'];
