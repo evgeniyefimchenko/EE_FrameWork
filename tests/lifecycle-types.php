@@ -97,6 +97,16 @@ try {
         $values = $rows($kind, $id);
         expectType(isset($values[$new], $values[$shared]) && !isset($values[$old]), "Wrong sets for $kind $id after reparent.");
     }
+    foreach (['page' => $page, 'category' => $category] as $entityType => $id) {
+        $address = ['entity_type' => $entityType, 'entity_id' => $id, 'property_id' => $property, 'fields' => [['uid' => 'sku', 'value' => 'valid']]];
+        expectType($properties->updatePropertiesValueEntities($address + ['set_id' => $old], $lang)->isFailure(), 'A detached set accepted a stale write.');
+        expectType($properties->updatePropertiesValueEntities($address + ['set_id' => $new], ENV_DEF_LANG)->isFailure(), 'A write used another owner language.');
+        expectType($properties->updatePropertiesValueEntities($address + ['set_id' => $new], $lang)->isSuccess(), 'A valid inherited assignment was rejected.');
+    }
+    $notInSet = $insert(Constants::PROPERTIES_TABLE, ['name' => $prefix . 'other-field', 'type_id' => $fieldType,
+        'language_code' => $lang, 'entity_type' => 'all', 'default_values' => $fields]);
+    $invalidField = ['entity_type' => 'page', 'entity_id' => $page, 'set_id' => $new, 'property_id' => $notInSet, 'fields' => [['uid' => 'sku', 'value' => 'stale']]];
+    expectType($properties->updatePropertiesValueEntities($invalidField, $lang)->isFailure(), 'A property outside the assigned set was saved.');
     expectType($rows('category', $category)[$shared] === $sharedValue, 'Reparenting overwrote a shared value.');
     expectType(!in_array($grand, $types->getAllTypeChildrensIds($left)) && in_array($grand, $types->getAllTypeChildrensIds($right)), 'Stale tree in another model instance.');
     expectType($types->getAllTypeParentsIds(2147483647) === [], 'Missing type must have no parents.');

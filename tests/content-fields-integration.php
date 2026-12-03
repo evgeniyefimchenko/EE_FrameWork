@@ -109,9 +109,11 @@ try {
     expectContent($repeat['inserted_values'] === 0 && $repeat['deleted_values'] === 0, 'Repeat reconciliation changed existing rows.');
 
     $before = $properties->getPropertyData($property, $lang);
+    expectContent(ee_property_hook_definition($property, $lang)['entity_type'] === 'all', 'Wrong initial search definition.');
     $legacy = $insert(Constants::PROPERTY_VALUES_TABLE, $address + ['entity_type' => 'category', 'entity_id' => $translated,
         'language_code' => $lang, 'property_values' => '[]']);
     $db->query("UPDATE ?n SET entity_type = 'page' WHERE property_id = ?i", Constants::PROPERTIES_TABLE, $property);
+    expectContent(ee_property_hook_definition($property, $lang)['entity_type'] === 'page', 'Search hook kept an obsolete definition.');
     $result = $worker->rebuildProperty($property, $before, array_replace($before, ['entity_type' => 'page']));
     expectContent($result['property_values_deleted'] === 3 && $fieldsFor($translated, 'category', $otherLanguage) === []
         && !$db->getOne('SELECT 1 FROM ?n WHERE value_id = ?i', Constants::PROPERTY_VALUES_TABLE, $legacy),
@@ -138,6 +140,9 @@ try {
         'Empty set still assigned to a role was deleted.');
     expectContent($pruned['deleted_values'] === 0 && !$db->getOne('SELECT 1 FROM ?n WHERE value_id = ?i', Constants::PROPERTY_VALUES_TABLE, $unlinked),
         'Removing a field from a role-only set left a stored profile value.');
+    expectContent((int) ee_page_hook_context($page)['category_id'] === $category, 'Wrong initial filter category.');
+    $db->query('UPDATE ?n SET category_id = ?i WHERE page_id = ?i', Constants::PAGES_TABLE, $translated, $page);
+    expectContent((int) ee_page_hook_context($page)['category_id'] === $translated, 'Filter hook indexed the old category.');
     expectContent((bool) $db->getOne('SELECT @@session.in_transaction'), 'Content API committed the outer test transaction.');
 } finally {
     $db->query('ROLLBACK');

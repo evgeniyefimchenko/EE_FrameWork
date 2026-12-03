@@ -760,6 +760,12 @@ class ModelPropertyLifecycle {
             || (int) ($beforePropertyData['is_required'] ?? 0) !== (int) ($afterPropertyData['is_required'] ?? 0)) {
             return true;
         }
+        if (PropertyFieldContract::sameStoredValue(
+            PropertyFieldContract::decodeFieldList($beforePropertyData['default_values'] ?? []),
+            PropertyFieldContract::decodeFieldList($afterPropertyData['default_values'] ?? [])
+        )) {
+            return false;
+        }
         $defaults = static fn(array $row): array => PropertyFieldContract::normalizeDefaultFieldsForStorage(
             $row['default_values'] ?? [], $row['fields'] ?? [], $row, $row['default_values'] ?? []
         );

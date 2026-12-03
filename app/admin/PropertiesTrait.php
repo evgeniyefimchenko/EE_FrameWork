@@ -443,6 +443,8 @@ trait PropertiesTrait {
             $isLifecyclePreview = !empty($postData['lifecycle_preview']);
             $previewPropertyData = null;
             if (isset($postData['name']) && $postData['name']) {
+                $postData['is_multiple'] ??= 0;
+                $postData['is_required'] ??= 0;
                 if (!$isLifecyclePreview) {
                     $this->saveFileProperty($postData);
                 }

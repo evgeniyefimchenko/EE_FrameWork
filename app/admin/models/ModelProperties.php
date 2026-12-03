@@ -178,15 +178,21 @@ class ModelProperties {
         if ($hasSearchDefaultControl) {
             $propertyData['search_enabled_default'] = $normalizedSearchEnabledDefault;
         }
-        $propertyData['default_values'] ??= [];
-        if (is_array($propertyData['default_values'])) {
-            $propertyData['default_values'] = json_encode($propertyData['default_values'], JSON_UNESCAPED_UNICODE);
-        } elseif (!SysClass::ee_isValidJson($propertyData['default_values'])) {
-            $propertyData['default_values'] = '[]';
+        $isNew = empty($propertyData['property_id']);
+        if ($isNew || array_key_exists('default_values', $propertyData)) {
+            $defaults = $propertyData['default_values'] ?? [];
+            $json = is_array($defaults) ? json_encode($defaults, JSON_UNESCAPED_UNICODE) : $defaults;
+            if (!is_string($json) || !is_array(json_decode($json, true))) {
+                return OperationResult::validation('Property defaults must be a JSON array of fields.');
+            }
+            $propertyData['default_values'] = $json;
         }
         $propertyData = array_map('trim', $propertyData);
-        $propertyData['is_multiple'] = isset($propertyData['is_multiple']) && ($propertyData['is_multiple'] == 'on' || $propertyData['is_multiple'] == 1) ? 1 : 0;
-        $propertyData['is_required'] = isset($propertyData['is_required']) && ($propertyData['is_required'] == 'on' || $propertyData['is_required'] == 1) ? 1 : 0;
+        foreach (['is_multiple', 'is_required'] as $flag) {
+            if ($isNew || array_key_exists($flag, $propertyData)) {
+                $propertyData[$flag] = in_array($propertyData[$flag] ?? '', ['1', 'on'], true) ? 1 : 0;
+            }
+        }
         $propertyData['language_code'] = $languageCode;  // РґРѕР±Р°РІР»РµРЅРѕ
         if (empty($propertyData['name']) || !isset($propertyData['type_id'])) {
             $message = 'Error: property_data name or type_id';
@@ -415,7 +421,7 @@ class ModelProperties {
      */
     public function updatePropertyTypeData(array $propertyTypeData = [], string $languageCode = ENV_DEF_LANG, int $requestedBy = 0): OperationResult {
         $propertyTypeData = SafeMySQL::gi()->filterArray($propertyTypeData, self::PROPERTY_TYPE_WRITE_FIELDS);
-        if (isset($propertyTypeData['fields']) || empty($propertyTypeData['type_id'])) {
+        if (array_key_exists('fields', $propertyTypeData) || empty($propertyTypeData['type_id'])) {
             if (!PropertyFieldContract::normalizeTypeFields($propertyTypeData['fields'] ?? [])) {
                 return OperationResult::validation('At least one supported property field is required.');
             }
@@ -868,7 +874,8 @@ class ModelProperties {
         }
         $propertyId = (int) $propertyData['property_id'];
         $propertyRow = SafeMySQL::gi()->getRow(
-            'SELECT p.name, p.entity_type, p.type_id, p.default_values, p.is_multiple, p.is_required, pt.fields AS type_fields
+            'SELECT p.property_id, p.name, p.language_code, p.status, p.search_enabled_default,
+                    p.entity_type, p.type_id, p.default_values, p.is_multiple, p.is_required, pt.fields AS type_fields
              FROM ?n AS p LEFT JOIN ?n AS pt ON pt.type_id = p.type_id WHERE p.property_id = ?i LIMIT 1',
             Constants::PROPERTIES_TABLE,
             Constants::PROPERTY_TYPES_TABLE,
@@ -879,6 +886,19 @@ class ModelProperties {
         }
         if (!in_array($propertyRow['entity_type'], [$propertyData['entity_type'], 'all'], true)) {
             return OperationResult::failure('Свойство недоступно для указанного типа сущности', 'property_value_entity_type_mismatch', $propertyData);
+        }
+        if (in_array($propertyData['entity_type'], ['category', 'page'], true)) {
+            $db = SafeMySQL::gi();
+            $typeId = $propertyData['entity_type'] === 'category'
+                ? $db->getOne('SELECT type_id FROM ?n WHERE category_id = ?i AND language_code = ?s LOCK IN SHARE MODE',
+                    Constants::CATEGORIES_TABLE, $propertyData['entity_id'], $languageCode)
+                : $db->getOne('SELECT c.type_id FROM ?n p JOIN ?n c ON c.category_id = p.category_id
+                    WHERE p.page_id = ?i AND p.language_code = ?s LOCK IN SHARE MODE',
+                    Constants::PAGES_TABLE, Constants::CATEGORIES_TABLE, $propertyData['entity_id'], $languageCode);
+            $types = SysClass::getModelObject('admin', 'm_categories_types');
+            if (!$typeId || !$types || !$types->hasAssignedProperty((int) $typeId, (int) $propertyData['set_id'], $propertyId)) {
+                return OperationResult::validation('Свойство не назначено этому объекту на выбранном языке.');
+            }
         }
         if ($propertyData['entity_type'] === 'user' && !SafeMySQL::gi()->getOne(
             'SELECT 1 FROM ?n u JOIN ?n rs ON rs.role_id = u.user_role
@@ -948,7 +968,7 @@ class ModelProperties {
                 'action' => $action,
             ]);
         }
-        Hook::run('postUpdatePropertiesValueEntities', $valueId, $propertyData, $action);
+        Hook::run('postUpdatePropertiesValueEntities', $valueId, $propertyData, $action, $propertyRow);
         return OperationResult::success((int) $valueId, '', $action);
     }
 

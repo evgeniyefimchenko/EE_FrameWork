@@ -141,34 +141,27 @@ if (!function_exists('ee_property_hook_definition')) {
      * Возвращает описание свойства, нужное для решения: влияет ли оно на search/filters.
      */
     function ee_property_hook_definition(int $propertyId, string $languageCode = ENV_DEF_LANG): ?array {
-        static $cache = [];
-
         $propertyId = (int) $propertyId;
         $languageCode = strtoupper(trim($languageCode)) ?: strtoupper((string) ENV_DEF_LANG);
         if ($propertyId <= 0) {
             return null;
         }
 
-        $cacheKey = $propertyId . '|' . $languageCode;
-        if (!array_key_exists($cacheKey, $cache)) {
-            $cache[$cacheKey] = SafeMySQL::gi()->getRow(
-                'SELECT p.property_id, p.language_code, p.entity_type, p.search_enabled_default, p.default_values,
-                        p.is_multiple, p.is_required, p.status, pt.fields AS type_fields
-                 FROM ?n AS p
-                 LEFT JOIN ?n AS pt
-                   ON pt.type_id = p.type_id
-                  AND pt.language_code = p.language_code
-                 WHERE p.property_id = ?i
-                   AND p.language_code = ?s
-                 LIMIT 1',
-                Constants::PROPERTIES_TABLE,
-                Constants::PROPERTY_TYPES_TABLE,
-                $propertyId,
-                $languageCode
-            ) ?: null;
-        }
-
-        return is_array($cache[$cacheKey]) ? $cache[$cacheKey] : null;
+        return SafeMySQL::gi()->getRow(
+            'SELECT p.property_id, p.language_code, p.entity_type, p.search_enabled_default, p.default_values,
+                    p.is_multiple, p.is_required, p.status, pt.fields AS type_fields
+             FROM ?n AS p
+             LEFT JOIN ?n AS pt
+               ON pt.type_id = p.type_id
+              AND pt.language_code = p.language_code
+             WHERE p.property_id = ?i
+               AND p.language_code = ?s
+             LIMIT 1',
+            Constants::PROPERTIES_TABLE,
+            Constants::PROPERTY_TYPES_TABLE,
+            $propertyId,
+            $languageCode
+        ) ?: null;
     }
 }
 
@@ -184,8 +177,9 @@ if (!function_exists('ee_property_hook_schema_fields')) {
         $propertyId = (int) ($propertyRow['property_id'] ?? 0);
         $languageCode = strtoupper(trim((string) ($propertyRow['language_code'] ?? ENV_DEF_LANG))) ?: strtoupper((string) ENV_DEF_LANG);
         $cacheKey = $propertyId . '|' . $languageCode;
-        if (!array_key_exists($cacheKey, $cache)) {
-            $cache[$cacheKey] = PropertyFieldContract::normalizeDefaultFieldsForStorage(
+        if (($cache[$cacheKey]['source'] ?? null) !== $propertyRow) {
+            $cache[$cacheKey]['source'] = $propertyRow;
+            $cache[$cacheKey]['fields'] = PropertyFieldContract::normalizeDefaultFieldsForStorage(
                 $propertyRow['default_values'] ?? [],
                 $propertyRow['type_fields'] ?? [],
                 $propertyRow,
@@ -193,7 +187,7 @@ if (!function_exists('ee_property_hook_schema_fields')) {
             );
         }
 
-        return is_array($cache[$cacheKey]) ? $cache[$cacheKey] : [];
+        return $cache[$cacheKey]['fields'];
     }
 }
 
@@ -256,25 +250,19 @@ if (!function_exists('ee_page_hook_context')) {
      * Возвращает только тот контекст страницы, который нужен property-hooks.
      */
     function ee_page_hook_context(int $pageId): ?array {
-        static $cache = [];
-
         $pageId = (int) $pageId;
         if ($pageId <= 0) {
             return null;
         }
 
-        if (!array_key_exists($pageId, $cache)) {
-            $cache[$pageId] = SafeMySQL::gi()->getRow(
-                'SELECT category_id, language_code, status
-                 FROM ?n
-                 WHERE page_id = ?i
-                 LIMIT 1',
-                Constants::PAGES_TABLE,
-                $pageId
-            ) ?: null;
-        }
-
-        return is_array($cache[$pageId]) ? $cache[$pageId] : null;
+        return SafeMySQL::gi()->getRow(
+            'SELECT category_id, language_code, status
+             FROM ?n
+             WHERE page_id = ?i
+             LIMIT 1',
+            Constants::PAGES_TABLE,
+            $pageId
+        ) ?: null;
     }
 }
 
@@ -894,7 +882,7 @@ function updateCategoriesTypeSetsHandler(int $typeId, array $setIds, array $allT
 /**
  * Обработчик хука ПОСЛЕ обновления значения свойства
  */
-function postUpdatePropertiesValueHandler(int $valueId, array $propertyData, string $action): void {
+function postUpdatePropertiesValueHandler(int $valueId, array $propertyData, string $action, ?array $definition = null): void {
     $entityType = strtolower(trim((string) ($propertyData['entity_type'] ?? '')));
     $entityId = (int) ($propertyData['entity_id'] ?? 0);
     if ($entityId <= 0 || !in_array($entityType, ['page', 'category'], true)) {
@@ -907,7 +895,8 @@ function postUpdatePropertiesValueHandler(int $valueId, array $propertyData, str
     }
 
     $languageCode = strtoupper(trim((string) ($propertyData['language_code'] ?? ENV_DEF_LANG))) ?: strtoupper((string) ENV_DEF_LANG);
-    $propertyRow = ee_property_hook_definition($propertyId, $languageCode);
+    $propertyRow = $definition !== null && ($definition['language_code'] ?? '') === $languageCode
+        ? $definition : ee_property_hook_definition($propertyId, $languageCode);
     if ($propertyRow === null || strtolower(trim((string) ($propertyRow['status'] ?? 'active'))) !== 'active') {
         return;
     }

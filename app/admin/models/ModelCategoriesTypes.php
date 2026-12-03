@@ -184,13 +184,16 @@ class ModelCategoriesTypes {
         return $this->getRelatedTypeIds([$type_id], false);
     }
 
-    private function getRelatedTypeIds(array $typeIds, bool $descendants): array {
+    private function getRelatedTypeIds(array $typeIds, bool $descendants, bool $lock = false): array {
         $frontier = $this->normalizeIntegerIds($typeIds);
         $seen = array_fill_keys($frontier, true);
         $related = [];
         $sql = $descendants
             ? 'SELECT type_id FROM ?n WHERE parent_type_id IN (?a)'
             : 'SELECT DISTINCT parent_type_id FROM ?n WHERE type_id IN (?a) AND parent_type_id IS NOT NULL';
+        if ($lock) {
+            $sql .= ' LOCK IN SHARE MODE';
+        }
         while ($frontier) {
             $next = SafeMySQL::gi()->getCol($sql, Constants::CATEGORIES_TYPES_TABLE, $frontier);
             $frontier = [];
@@ -363,6 +366,17 @@ class ModelCategoriesTypes {
     public function getCategoriesTypeSetsData(mixed $typeIds): array {
         $typeIds = $this->normalizeIntegerIds($typeIds);
         return $this->getDirectCategoriesTypeSetsData(array_merge($typeIds, $this->getRelatedTypeIds($typeIds, false)));
+    }
+
+    /** Check the current lineage inside the transaction that writes a content value. */
+    public function hasAssignedProperty(int $typeId, int $setId, int $propertyId): bool {
+        $lineage = array_merge([$typeId], $this->getRelatedTypeIds([$typeId], false, true));
+        return (bool) SafeMySQL::gi()->getOne(
+            'SELECT 1 FROM ?n a JOIN ?n m ON m.set_id = a.set_id
+             WHERE a.type_id IN (?a) AND a.set_id = ?i AND m.property_id = ?i LIMIT 1 LOCK IN SHARE MODE',
+            Constants::CATEGORY_TYPE_TO_PROPERTY_SET_TABLE, Constants::PROPERTY_SET_TO_PROPERTIES_TABLE,
+            $lineage, $setId, $propertyId
+        );
     }
 
     /**

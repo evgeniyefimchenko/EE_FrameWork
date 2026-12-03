@@ -111,6 +111,10 @@ try {
     expectQueue($properties->updatePropertyData($propertyData)->isFailure(), 'Model ignored lifecycle failure.');
     $stored = $properties->getPropertyData($property);
     expectQueue(json_decode($stored['default_values'], true)[0]['default'] === 'new', 'Rejected definition was persisted.');
+    $rename = ['property_id' => $property, 'type_id' => $type, 'name' => $name . '-updated'];
+    expectQueue($properties->updatePropertyData($rename)->isSuccess(), 'Metadata-only update triggered a schema change.');
+    expectQueue($properties->updatePropertyData($rename + ['default_values' => '{'])->isFailure(), 'Malformed defaults accepted.');
+    expectQueue($properties->getPropertyData($property)['default_values'] === $stored['default_values'], 'Partial update erased stored defaults.');
 
     $users = SysClass::getModelObject('admin', 'm_user_edit');
     $user = $db->getRow('SELECT user_id, user_role FROM ?n ORDER BY user_id LIMIT 1', Constants::USERS_TABLE);
@@ -134,7 +138,9 @@ try {
         expectQueue($users->updateUserRolePropertySets($roleId, array_merge($users->getUserRolePropertySetIds($roleId), $extraSets))->isSuccess(),
             'Could not prepare overlapping role assignments.');
     }
-    $db->query('INSERT INTO ?n SET ?u', Constants::USERS_TABLE, ['email' => $name . '@example.test', 'pwd' => '', 'user_role' => Constants::USER]);
+    $db->query('INSERT INTO ?n SET ?u', Constants::USERS_TABLE, [
+        'email' => $name . '@example.test', 'pwd' => '', 'comment' => '', 'user_role' => Constants::USER,
+    ]);
     $userId = (int) $db->insertId();
     $profileValue = ['entity_type' => 'user', 'entity_id' => $userId, 'property_id' => $property,
         'fields' => [['uid' => 'sku', 'type' => 'text', 'value' => 'saved']]];
