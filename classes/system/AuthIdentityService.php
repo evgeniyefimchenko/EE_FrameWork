@@ -4,6 +4,7 @@ namespace classes\system;
 
 use classes\plugins\SafeMySQL;
 
+// @ee-align 257 | @ee-flow 11>3>8 | @ee-intent preserve identity ownership
 class AuthIdentityService {
 
     public static function findIdentity(string $provider, string $providerUserId): ?array {
@@ -68,28 +69,41 @@ class AuthIdentityService {
             throw new \InvalidArgumentException('Provider identity is incomplete');
         }
 
+        $email = trim((string) ($identity['provider_email'] ?? ''));
+        $now = date('Y-m-d H:i:s');
         $payload = [
             'user_id' => $userId,
             'provider' => $provider,
             'provider_user_id' => $providerUserId,
-            'provider_email' => trim((string) ($identity['provider_email'] ?? '')),
-            'provider_email_verified' => !empty($identity['provider_email_verified']) ? 1 : 0,
-            'payload_json' => json_encode($identity, JSON_UNESCAPED_UNICODE),
-            'last_login_at' => date('Y-m-d H:i:s'),
+            'provider_email' => $email,
+            'provider_email_verified' => $email !== '' && !empty($identity['provider_email_verified']) ? 1 : 0,
+            'payload_json' => json_encode([
+                'name' => is_string($identity['name'] ?? null) ? $identity['name'] : '',
+                'avatar' => is_string($identity['avatar'] ?? null) ? $identity['avatar'] : '',
+            ], JSON_UNESCAPED_UNICODE | JSON_THROW_ON_ERROR),
+            'linked_at' => $now,
+            'last_login_at' => $now,
         ];
 
-        $existing = self::findIdentity($provider, $providerUserId);
-        if ($existing) {
-            $identityId = (int) $existing['identity_id'];
-            $sql = 'UPDATE ?n SET ?u WHERE identity_id = ?i';
-            SafeMySQL::gi()->query($sql, Constants::USERS_AUTH_IDENTITIES_TABLE, $payload, $identityId);
-            return $identityId;
+        $db = SafeMySQL::gi();
+        $sql = "INSERT INTO ?n SET ?u ON DUPLICATE KEY UPDATE
+            provider_email = IF(user_id = VALUES(user_id) AND VALUES(provider_email) <> '', VALUES(provider_email), provider_email),
+            provider_email_verified = IF(user_id = VALUES(user_id) AND VALUES(provider_email) <> '', VALUES(provider_email_verified), provider_email_verified),
+            payload_json = IF(user_id = VALUES(user_id), VALUES(payload_json), payload_json),
+            last_login_at = IF(user_id = VALUES(user_id), VALUES(last_login_at), last_login_at)";
+        $db->query($sql, Constants::USERS_AUTH_IDENTITIES_TABLE, $payload);
+
+        $identityId = $db->getOne(
+            'SELECT identity_id FROM ?n WHERE provider = ?s AND provider_user_id = ?s AND user_id = ?i',
+            Constants::USERS_AUTH_IDENTITIES_TABLE,
+            $provider,
+            $providerUserId,
+            $userId
+        );
+        if (!$identityId) {
+            throw new \DomainException('Provider identity is already linked to another user.');
         }
 
-        $payload['linked_at'] = date('Y-m-d H:i:s');
-        $sql = 'INSERT INTO ?n SET ?u';
-        SafeMySQL::gi()->query($sql, Constants::USERS_AUTH_IDENTITIES_TABLE, $payload);
-
-        return (int) SafeMySQL::gi()->insertId();
+        return (int) $identityId;
     }
 }

@@ -53,6 +53,8 @@ upgrade --apply | jq -e '.applied == ["api_key_scopes"]' >/dev/null
 upgrade --apply | jq -e '.pending == [] and .applied == []' >/dev/null
 php "$src/tests/upgrade-fixture.php" check "$src" "$state"
 php "$src/tests/api-keys.php" "--base-url=$url" "--fixture=$state"
+php "$src/tests/auth-identity.php" "--test-root=$src"
+php -d "session.save_path=$work/sessions" "$src/tests/auth-identity.php" "--test-root=$src" --with-secret
 php "$src/tests/content-fields.php"
 php "$src/tests/content-fields-integration.php" "--test-root=$src"
 php "$src/tests/lifecycle-queue.php" "--test-root=$src"

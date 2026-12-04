@@ -66,14 +66,9 @@ class AuthService {
         if (!$user) {
             return ['status' => 'user_not_found'];
         }
-        if ((int) ($user['deleted'] ?? 0) === 1) {
-            return ['status' => 'deleted'];
-        }
-        if ((int) ($user['active'] ?? 0) === 3) {
-            return ['status' => 'blocked'];
-        }
-        if (!$forceLogin && (int) ($user['active'] ?? 0) === 1) {
-            return ['status' => 'pending_activation'];
+        $restriction = $this->getLoginRestriction($user, $forceLogin);
+        if ($restriction !== null) {
+            return ['status' => $restriction];
         }
 
         if ($forceLogin) {
@@ -481,7 +476,7 @@ class AuthService {
         $challenge = AuthChallengeService::createChallenge(
             null,
             'oauth_state',
-            ['provider' => strtolower(trim($provider)), 'transport' => AuthSessionService::getConfiguredTransport()],
+            $this->providerStateContext($providerService->getProviderKey()) + ['transport' => AuthSessionService::getConfiguredTransport()],
             AuthChallengeService::getDefaultTtl('oauth_state')
         );
 
@@ -499,8 +494,9 @@ class AuthService {
             return ['status' => 'provider_not_configured'];
         }
 
-        $stateToken = trim((string) ($queryParams['state'] ?? ''));
-        $oauthState = AuthChallengeService::consumeChallenge('oauth_state', $stateToken);
+        $provider = $providerService->getProviderKey();
+        $stateToken = is_string($queryParams['state'] ?? null) ? trim($queryParams['state']) : '';
+        $oauthState = AuthChallengeService::consumeChallenge('oauth_state', $stateToken, $this->providerStateContext($provider));
         if (!$oauthState) {
             return ['status' => 'provider_state_invalid'];
         }
@@ -520,37 +516,44 @@ class AuthService {
 
         $providerUserId = trim((string) ($identity['provider_user_id'] ?? ''));
         $email = trim((string) ($identity['provider_email'] ?? ''));
-        if ($providerUserId === '' || $email === '') {
+        if ($providerUserId === '') {
             return ['status' => 'provider_profile_incomplete'];
         }
 
         $linkedUser = AuthIdentityService::getUserByIdentity($provider, $providerUserId);
         if ($linkedUser) {
-            if ((int) ($linkedUser['deleted'] ?? 0) === 1) {
-                return ['status' => 'deleted'];
+            $restriction = $this->getLoginRestriction($linkedUser);
+            if ($restriction !== null) {
+                return ['status' => $restriction];
             }
-            if ((int) ($linkedUser['active'] ?? 0) === 3) {
-                return ['status' => 'blocked'];
+            try {
+                AuthIdentityService::upsertIdentity((int) $linkedUser['user_id'], $provider, $identity);
+            } catch (\DomainException) {
+                return ['status' => 'provider_error'];
             }
-            AuthIdentityService::upsertIdentity((int) $linkedUser['user_id'], $provider, $identity);
             AuthSessionService::establishSession((int) $linkedUser['user_id']);
             return ['status' => 'success', 'user_id' => (int) $linkedUser['user_id']];
         }
 
+        if (!filter_var($email, FILTER_VALIDATE_EMAIL)) {
+            return ['status' => 'provider_profile_incomplete'];
+        }
+
         $existingUser = $this->getUserByEmail($email, true);
         if ($existingUser) {
-            if ((int) ($existingUser['deleted'] ?? 0) === 1) {
-                return ['status' => 'deleted'];
+            $restriction = $this->getLoginRestriction($existingUser);
+            if ($restriction !== null) {
+                return ['status' => $restriction];
             }
             $challenge = AuthChallengeService::createChallenge(
                 (int) $existingUser['user_id'],
                 'account_linking',
                 [
-                    'provider' => strtolower(trim($provider)),
+                    'provider' => $provider,
                     'identity' => $identity,
                 ]
             );
-            $mailSent = $this->sendChallengeEmail((int) $existingUser['user_id'], 'account_linking', $challenge['token'], strtolower(trim($provider)));
+            $mailSent = $this->sendChallengeEmail((int) $existingUser['user_id'], 'account_linking', $challenge['token'], $provider);
             return ['status' => $mailSent ? 'account_link_email_sent' : 'account_link_mail_failed'];
         }
 
@@ -558,18 +561,25 @@ class AuthService {
             return ['status' => 'consent_required'];
         }
 
-        $userId = $this->createUserRecord([
-            'name' => trim((string) ($identity['name'] ?? $email)),
-            'email' => $email,
-            'comment' => '',
-            'user_role' => Constants::USER,
-            'active' => !empty($identity['provider_email_verified']) ? 2 : 1,
-            'subscribed' => 0,
-            'privacy_policy_accepted' => !empty($registrationContext['privacy_policy_accepted']) ? 1 : 0,
-            'personal_data_consent_accepted' => !empty($registrationContext['personal_data_consent_accepted']) ? 1 : 0,
-        ], null);
-        $this->createOrUpdatePasswordCredential($userId, null, false);
-        AuthIdentityService::upsertIdentity($userId, $provider, $identity);
+        $registration = ContentWriteTransaction::run(function () use ($provider, $identity, $email, $registrationContext): OperationResult {
+            $userId = $this->createUserRecord([
+                'name' => trim((string) ($identity['name'] ?? $email)),
+                'email' => $email,
+                'comment' => '',
+                'user_role' => Constants::USER,
+                'active' => !empty($identity['provider_email_verified']) ? 2 : 1,
+                'subscribed' => 0,
+                'privacy_policy_accepted' => !empty($registrationContext['privacy_policy_accepted']) ? 1 : 0,
+                'personal_data_consent_accepted' => !empty($registrationContext['personal_data_consent_accepted']) ? 1 : 0,
+            ]);
+            $this->createOrUpdatePasswordCredential($userId, null, false);
+            AuthIdentityService::upsertIdentity($userId, $provider, $identity);
+            return OperationResult::success($userId);
+        });
+        if ($registration->isFailure()) {
+            return ['status' => 'provider_error'];
+        }
+        $userId = $registration->getId();
         $this->sendProfileMessage($userId);
 
         if (!empty($identity['provider_email_verified'])) {
@@ -585,20 +595,33 @@ class AuthService {
     public function confirmAccountLink(string $token, bool $autoLogin = true): array {
         self::ensureInfrastructure();
 
-        $challenge = AuthChallengeService::consumeChallenge('account_linking', $token);
-        if (!$challenge) {
+        $link = ContentWriteTransaction::run(function () use ($token): OperationResult {
+            // Commit consumption on a rejected link (ID 0). A database exception rolls it back for retry.
+            $challenge = AuthChallengeService::consumeChallenge('account_linking', $token);
+            $userId = (int) ($challenge['user_id'] ?? 0);
+            $payload = $challenge['payload_json'] ?? [];
+            $provider = (string) ($payload['provider'] ?? '');
+            $identity = is_array($payload['identity'] ?? null) ? $payload['identity'] : [];
+            if ($userId <= 0 || $provider === '' || trim((string) ($identity['provider_user_id'] ?? '')) === '') {
+                return OperationResult::success(0);
+            }
+
+            $user = SafeMySQL::gi()->getRow('SELECT email, active, deleted FROM ?n WHERE user_id = ?i FOR UPDATE', Constants::USERS_TABLE, $userId);
+            $email = trim((string) ($identity['provider_email'] ?? ''));
+            if (!$user || $this->getLoginRestriction($user) !== null || $email === '' || strcasecmp($email, trim((string) $user['email'])) !== 0) {
+                return OperationResult::success(0);
+            }
+            try {
+                AuthIdentityService::upsertIdentity($userId, $provider, $identity);
+            } catch (\DomainException) {
+                return OperationResult::success(0);
+            }
+            return OperationResult::success($userId);
+        });
+        $userId = $link->getId();
+        if ($link->isFailure() || $userId <= 0) {
             return ['status' => 'challenge_invalid'];
         }
-
-        $userId = (int) ($challenge['user_id'] ?? 0);
-        $payload = is_array($challenge['payload_json'] ?? null) ? $challenge['payload_json'] : self::decodeJsonPayload($challenge['payload_json'] ?? '{}');
-        $provider = (string) ($payload['provider'] ?? '');
-        $identity = is_array($payload['identity'] ?? null) ? $payload['identity'] : [];
-        if ($userId <= 0 || $provider === '' || !$identity) {
-            return ['status' => 'challenge_invalid'];
-        }
-
-        AuthIdentityService::upsertIdentity($userId, $provider, $identity);
         if ($autoLogin) {
             AuthSessionService::establishSession($userId);
         }
@@ -628,6 +651,24 @@ class AuthService {
         );
 
         return $password;
+    }
+
+    private function getLoginRestriction(array $user, bool $forceLogin = false): ?string {
+        if ((int) ($user['deleted'] ?? 0) === 1) {
+            return 'deleted';
+        }
+        return match ((int) ($user['active'] ?? 0)) {
+            1 => $forceLogin ? null : 'pending_activation',
+            2 => null,
+            default => 'blocked',
+        };
+    }
+
+    private function providerStateContext(string $provider): array {
+        return [
+            'provider' => $provider,
+            'browser_proof' => CsrfService::tokenForUrl('/auth/' . $provider . '/callback'),
+        ];
     }
 
     private function getUserByEmail(string $email, bool $includeDeleted = false): ?array {

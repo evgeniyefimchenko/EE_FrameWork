@@ -644,7 +644,7 @@ class ControllerIndex Extends ControllerBase {
 
         $message = match ($status) {
             'account_link_email_sent' => $this->lang['sys.account_link_email_sent'],
-            'registered_pending_activation' => $this->lang['sys.verify_email'],
+            'pending_activation', 'registered_pending_activation' => $this->lang['sys.verify_email'],
             'deleted' => $this->lang['sys.account_deleted'],
             'blocked' => $this->lang['sys.account_is_blocked'],
             'provider_profile_incomplete' => $this->lang['sys.provider_profile_incomplete'],

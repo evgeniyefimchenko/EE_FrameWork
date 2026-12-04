@@ -90,7 +90,7 @@ $personalDataConsentUrl = trim((string) ($linkContent['personal_data_consent_url
                         <button class="btn btn-default btn-register" type="submit"><?= htmlspecialchars((string) $lang['sys.sign_up'], ENT_QUOTES, 'UTF-8') ?></button>
                     </form>
 
-                    <?php if (defined('ENV_AUTH_GOOGLE_CLIENT_ID') && trim((string) ENV_AUTH_GOOGLE_CLIENT_ID) !== '') { ?>
+                    <?php if ((new \classes\system\GoogleAuthProvider())->isConfigured()) { ?>
                         <div class="mt-3">
                             <a class="btn btn-outline-dark w-100" href="/auth_consent/provider/google"><?= htmlspecialchars((string) $lang['sys.continue_with_google'], ENT_QUOTES, 'UTF-8') ?></a>
                         </div>

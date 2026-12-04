@@ -15,7 +15,8 @@ class GoogleAuthProvider implements AuthProviderInterface {
     }
 
     public function isConfigured(): bool {
-        return trim((string) ENV_AUTH_GOOGLE_CLIENT_ID) !== '' && trim((string) ENV_AUTH_GOOGLE_CLIENT_SECRET) !== '';
+        return defined('ENV_AUTH_GOOGLE_CLIENT_ID') && trim((string) ENV_AUTH_GOOGLE_CLIENT_ID) !== ''
+            && defined('ENV_AUTH_GOOGLE_CLIENT_SECRET') && trim((string) ENV_AUTH_GOOGLE_CLIENT_SECRET) !== '';
     }
 
     public function startAuth(array $context = []): string {
@@ -28,8 +29,6 @@ class GoogleAuthProvider implements AuthProviderInterface {
             'redirect_uri' => $this->getRedirectUri(),
             'response_type' => 'code',
             'scope' => 'openid email profile',
-            'access_type' => 'offline',
-            'include_granted_scopes' => 'true',
             'prompt' => 'select_account',
             'state' => (string) ($context['state'] ?? ''),
         ];
@@ -45,11 +44,7 @@ class GoogleAuthProvider implements AuthProviderInterface {
 
         $tokenData = $this->exchangeCode($code);
         $profile = $this->fetchProfile((string) ($tokenData['access_token'] ?? ''));
-        $normalized = $this->normalizeIdentity($profile);
-        $normalized['access_token'] = (string) ($tokenData['access_token'] ?? '');
-        $normalized['raw_profile'] = $profile;
-
-        return $normalized;
+        return $this->normalizeIdentity($profile);
     }
 
     public function fetchProfile(string $accessToken): array {

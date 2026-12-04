@@ -73,13 +73,20 @@ class AuthChallengeService {
         return $row;
     }
 
-    public static function consumeChallenge(string $purpose, string $token): ?array {
+    public static function consumeChallenge(string $purpose, string $token, array $expectedPayload = []): ?array {
         $challenge = self::getPendingChallengeByToken($purpose, $token);
         if (!$challenge) {
             return null;
         }
 
-        $sql = 'UPDATE ?n SET consumed_at = NOW() WHERE challenge_id = ?i AND consumed_at IS NULL';
+        foreach ($expectedPayload as $key => $expected) {
+            $stored = $challenge['payload_json'][$key] ?? null;
+            if (!is_string($stored) || !is_string($expected) || !hash_equals($stored, $expected)) {
+                return null;
+            }
+        }
+
+        $sql = 'UPDATE ?n SET consumed_at = NOW() WHERE challenge_id = ?i AND consumed_at IS NULL AND expires_at > NOW()';
         SafeMySQL::gi()->query($sql, Constants::USERS_AUTH_CHALLENGES_TABLE, (int) $challenge['challenge_id']);
         if (SafeMySQL::gi()->affectedRows() <= 0) {
             return null;
