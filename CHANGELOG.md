@@ -1,5 +1,15 @@
 # Changelog
 
+## v6.0.0 - 2026-12-04
+
+<!-- @ee-align 257 | @ee-flow 11>3>8 | @ee-cycle 5>3>6>8>5>1>0 | @ee-finance 9112 -->
+
+- Content API uses portable set and property keys, adds typed collection search and a read-only content key.
+- Model plans include the impact of extending existing property types with optional fields.
+- Project modules declare their routes, capability requirements and content model package.
+- The scheduler reconciles unsettled payments and pending refunds. Health checks report operations needing attention.
+- Each release is distributed for fresh installation. CI also restores a snapshot into a separate database on the same release.
+
 ## v5.7.0 - 2026-12-04
 
 <!-- @ee-align 257 | @ee-flow 11>3>8 | @ee-finance 9112 -->

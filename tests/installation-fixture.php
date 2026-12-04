@@ -6,8 +6,10 @@ use classes\system\ContentApiService;
 use classes\system\ContentBindingService;
 use classes\system\FileSystem;
 use classes\system\StorageCategoryService;
+use classes\system\AuthIdentityService;
+use classes\system\AuthService;
 
-// @ee-align 257 | @ee-flow 11>3>8 | @ee-intent verify existing IDs, values and uploaded bytes through a release
+// @ee-align 257 | @ee-flow 11>3>8 | @ee-intent verify IDs, values and uploaded bytes after restoring the same release
 if (PHP_SAPI !== 'cli') {
     http_response_code(404);
     exit;
@@ -20,6 +22,7 @@ function fixtureCheck(bool $valid, string $message): void {
 }
 
 function fixtureSeed(string $root, string $statePath): void {
+    AuthService::ensureInfrastructure();
     $stream = fopen($statePath, 'xb');
     fixtureCheck(is_resource($stream), 'Use a new private state file for seed.');
     $db = SafeMySQL::gi();
@@ -36,6 +39,14 @@ function fixtureSeed(string $root, string $statePath): void {
             $db->query('INSERT INTO ?n SET ?u', $table, $row);
             return (int) $db->insertId();
         };
+        $staffId = $insert(Constants::USERS_TABLE, [
+            'name' => $prefix, 'email' => $prefix . '@example.test', 'active' => 2, 'user_role' => Constants::USER,
+            'pwd' => '', 'comment' => '',
+        ]);
+        $state['identity_id'] = AuthIdentityService::upsertIdentity($staffId, 'yandex', [
+            'provider_user_id' => $prefix, 'provider_email' => $prefix . '@example.test', 'name' => $prefix,
+        ]);
+        $state['identity_user_id'] = $staffId;
         $named = ['name' => $prefix, 'language_code' => $lang];
         $state['category_type_id'] = $insert(Constants::CATEGORIES_TYPES_TABLE, $named);
         $state['set_id'] = $insert(Constants::PROPERTY_SETS_TABLE, $named);
@@ -164,7 +175,7 @@ function fixtureVerify(string $root, array $state): void {
 $root = $rootArg ? realpath($rootArg) : false;
 $stateDir = $stateArg ? realpath(dirname($stateArg)) : false;
 if (!in_array($mode, ['seed', 'check'], true) || !$root || !$stateDir || !is_file($root . '/inc/configuration.php')) {
-    fwrite(STDERR, "Usage: php upgrade-fixture.php seed|check /absolute/staging/root /private/state.json\n");
+    fwrite(STDERR, "Usage: php installation-fixture.php seed|check /absolute/staging/root /private/state.json\n");
     exit(2);
 }
 $statePath = $stateDir . DIRECTORY_SEPARATOR . basename($stateArg);
@@ -178,6 +189,10 @@ fixtureCheck(realpath(ENV_SITE_PATH) === $root, 'Configuration points to another
 if ($mode === 'seed') {
     fixtureSeed($root, $statePath);
 } else {
-    fixtureVerify($root, json_decode(file_get_contents($statePath), true, flags: JSON_THROW_ON_ERROR));
+    $state = json_decode(file_get_contents($statePath), true, flags: JSON_THROW_ON_ERROR);
+    fixtureVerify($root, $state);
+    $identity = AuthIdentityService::findIdentity('yandex', $state['prefix']);
+    fixtureCheck((int) ($identity['identity_id'] ?? 0) === $state['identity_id']
+        && (int) ($identity['user_id'] ?? 0) === $state['identity_user_id'], 'Provider identity changed after restore.');
 }
-echo "upgrade-fixture $mode OK\n";
+echo "installation-fixture $mode OK\n";

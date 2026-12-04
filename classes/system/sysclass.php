@@ -1065,7 +1065,7 @@ class SysClass {
 
         new Users(true);
         self::installAiProfilesSchema();
-        SchemaUpgrade::run(true);
+        PaymentSchema::install();
 
         if (SafeMySQL::gi()->query('SHOW TABLES LIKE ?s', Constants::USERS_TABLE)->num_rows === 0) {
             throw new \RuntimeException('Users table was not created by installer.');

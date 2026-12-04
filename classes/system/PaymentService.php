@@ -3,6 +3,7 @@
 namespace classes\system;
 
 use classes\plugins\SafeMySQL;
+use classes\plugins\HTTPRequester;
 
 // @ee-align 257 | @ee-flow 11>3>8 | @ee-finance 9112 | @ee-intent settle each financial operation once using merchant records
 final class PaymentService {
@@ -209,7 +210,8 @@ final class PaymentService {
         }
         $eventId = $this->transaction(function () use ($payment, $snapshot, $notification, $id, $status, $amount, $url) {
             $this->db->query('UPDATE ?n SET remote_id=?s,status=?s,refunded_minor=GREATEST(refunded_minor,?i),
-                checkout_url=COALESCE(?s,checkout_url),verified_at=NOW(), notified_at=IF(?i=1,NOW(),notified_at) WHERE payment_id=?i',
+                checkout_url=COALESCE(?s,checkout_url),verified_at=NOW(), reconcile_failed_at=NULL,
+                notified_at=IF(?i=1,NOW(),notified_at) WHERE payment_id=?i',
                 PaymentSchema::PAYMENTS, $snapshot['remote_id'], $status, $amount, $url, (int) $notification, $id);
             if ($payment['status'] !== $status) {
                 return $this->event($id, 'payment.' . $status, $status);
@@ -242,6 +244,102 @@ final class PaymentService {
             }
             return $this->getPayment((int) $updated['payment_id']);
         });
+    }
+
+    public function reconciliationHealth(): array {
+        $payments = $this->db->getRow("SELECT
+            COUNT(CASE WHEN status='creating' AND created_at < NOW() - INTERVAL 30 MINUTE THEN 1 END) AS stale_creating,
+            COUNT(CASE WHEN status='pending' AND COALESCE(verified_at,created_at) < NOW() - INTERVAL 1 DAY THEN 1 END) AS stale_pending,
+            COUNT(CASE WHEN COALESCE(verified_at,created_at) < NOW() - INTERVAL 2 DAY AND reconcile_failed_at IS NOT NULL THEN 1 END) AS failed_old
+            FROM ?n WHERE status IN ('creating','pending')", PaymentSchema::PAYMENTS);
+        $refunds = $this->db->getRow("SELECT COUNT(*) AS stale_refunds,
+            COUNT(CASE WHEN created_at < NOW() - INTERVAL 2 DAY AND reconcile_failed_at IS NOT NULL THEN 1 END) AS failed_old
+            FROM ?n WHERE status='pending' AND created_at < NOW() - INTERVAL 1 HOUR", PaymentSchema::REFUNDS);
+        return ['stale_creating' => (int) $payments['stale_creating'], 'stale_pending' => (int) $payments['stale_pending'],
+            'stale_refunds' => (int) $refunds['stale_refunds'], 'failed_old' => (int) $payments['failed_old'] + (int) $refunds['failed_old']];
+    }
+
+    public function reconcileDue(int $limit = 4): array {
+        $this->requireAutocommit();
+        $limit = max(1, min(10, $limit));
+        $rows = $this->db->getAll("SELECT * FROM (
+            (SELECT 'payment' AS kind, payment_id, payment_id AS operation_id, reconcile_at FROM ?n
+                WHERE status IN ('creating','pending') AND reconcile_at <= NOW() AND created_at <= NOW() - INTERVAL 5 MINUTE
+                ORDER BY reconcile_at,payment_id LIMIT ?i)
+            UNION ALL
+            (SELECT 'refund' AS kind, payment_id, refund_id AS operation_id, reconcile_at FROM ?n
+                WHERE status='pending' AND reconcile_at <= NOW() AND created_at <= NOW() - INTERVAL 5 MINUTE
+                ORDER BY reconcile_at,refund_id LIMIT ?i)
+            ) candidates ORDER BY reconcile_at,operation_id,kind LIMIT ?i",
+            PaymentSchema::PAYMENTS, $limit, PaymentSchema::REFUNDS, $limit, $limit);
+        $report = ['checked' => 0, 'settled' => 0, 'pending' => 0, 'failed' => 0, 'skipped' => 0, 'requests' => 0];
+        $deadline = hrtime(true) + 25_000_000_000;
+        $worker = new self(function ($url, $method, $body, $headers) use (&$report, $deadline) {
+            if ($report['requests'] >= 8 || hrtime(true) >= $deadline) {
+                throw new \LengthException('Reconciliation batch budget reached.');
+            }
+            ++$report['requests'];
+            return $this->transport === null ? HTTPRequester::HTTPRequest($url, $method, $body, $headers, false)
+                : ($this->transport)($url, $method, $body, $headers);
+        });
+        foreach ($rows as $row) {
+            if ($report['requests'] >= 8 || hrtime(true) >= $deadline) {
+                break;
+            }
+            $isRefund = $row['kind'] === 'refund';
+            $table = $isRefund ? PaymentSchema::REFUNDS : PaymentSchema::PAYMENTS;
+            $primaryKey = $isRefund ? 'refund_id' : 'payment_id';
+            $id = (int) $row['operation_id'];
+            // Claim before network I/O; a stopped worker becomes eligible again without another queue.
+            $this->db->query('UPDATE ?n SET reconcile_at=TIMESTAMPADD(MINUTE,LEAST(360,5 * (1 << LEAST(reconcile_attempts,7))),NOW()),
+                reconcile_attempts=LEAST(reconcile_attempts+1,1000)
+                WHERE ?n=?i AND status IN (?a) AND reconcile_at<=NOW()', $table,$primaryKey,$id,
+                $isRefund ? ['pending'] : ['creating','pending']);
+            if (!$this->db->affectedRows()) {
+                continue;
+            }
+            ++$report['checked'];
+            try {
+                $result = $worker->locked((int) $row['payment_id'], function ($payment,$gateway) use ($worker,$isRefund,$id) {
+                    if (!$isRefund) {
+                        if (!in_array($payment['status'], ['creating','pending'], true)) {
+                            return $payment;
+                        }
+                        return $worker->applyPayment($payment, $gateway->fetch($payment));
+                    }
+                    $refund = $worker->refundById($id);
+                    if ($refund['status'] !== 'pending') {
+                        return $refund;
+                    }
+                    if ($refund['dispatched_at'] === null) {
+                        throw new \DomainException('Refund was reserved but has not been dispatched.');
+                    }
+                    if ($gateway instanceof PaymentYookassa) {
+                        $snapshot = $gateway->reconcileRefund($payment,$refund);
+                    } else {
+                        if ((int) $refund['dispatch_age'] >= 23 * 3600) {
+                            $worker->applyPayment($payment,$gateway->fetch($payment));
+                            throw new \DomainException('Verify the old refund with the merchant before retrying.');
+                        }
+                        // Cancel with the original ExternalRequestId resumes the already submitted bank operation.
+                        $snapshot = $gateway->refund($payment,$refund);
+                    }
+                    if ($snapshot['status'] === 'succeeded') {
+                        $worker->applyPayment($payment,$gateway->fetch($payment));
+                    }
+                    return $worker->applyRefund($payment,$refund,$snapshot);
+                });
+                ++$report[in_array($result['status'], ['succeeded','canceled'], true) ? 'settled' : 'pending'];
+            } catch (\LengthException) {
+                ++$report['skipped'];
+                break;
+            } catch (\Throwable) {
+                ++$report['failed'];
+                $this->db->query('UPDATE ?n SET reconcile_failed_at=NOW() WHERE ?n=?i AND status IN (?a)',
+                    $table,$primaryKey,$id,$isRefund ? ['pending'] : ['creating','pending']);
+            }
+        }
+        return $report;
     }
 
     public function refund(int $paymentId, int $amountMinor, string $requestKey): array {
@@ -316,7 +414,7 @@ final class PaymentService {
             throw new \UnexpectedValueException('Refund identity, amount or final state mismatch.');
         }
         $this->transaction(function () use ($paymentId,$refund,$id,$snapshot) {
-            $this->db->query('UPDATE ?n SET remote_id=?s,status=?s WHERE refund_id=?i',
+            $this->db->query('UPDATE ?n SET remote_id=?s,status=?s,reconcile_failed_at=NULL WHERE refund_id=?i',
                 PaymentSchema::REFUNDS, $snapshot['remote_id'], $snapshot['status'], $id);
             if ($refund['status'] !== $snapshot['status']) {
                 $this->event($paymentId, 'refund.' . $snapshot['status'], $snapshot['status'], $id);

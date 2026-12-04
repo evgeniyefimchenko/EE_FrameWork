@@ -67,12 +67,17 @@ htmlcov/
 *.tar.zst
 
 # @ee-align 257 | @ee-flow 11>3>8
-# Distribution includes the site configuration, uploads and backups.
-!/inc/configuration.php
+# The local installer writes private credentials to this file.
+/inc/configuration.php
 !/uploads/
 !/uploads/**
 !/backups/
 !/backups/**
+/uploads/tmp/
+/uploads/runtime/
+*.pem
+*.ppk
+*.key
 
 # Local workspace rules in agent_temp/AGENTS.md
 /agent_temp/

@@ -847,7 +847,7 @@ use MessagesTrait,
 
         $scope = $_POST['access_scope'] ?? null;
         $label = $_POST['label'] ?? '';
-        if (!is_string($label) || !in_array($scope, [ApiKeyService::CONTENT_WRITE, ApiKeyService::SCHEMA_READ], true) || mb_strlen($label) > 255) {
+        if (!is_string($label) || !in_array($scope, ApiKeyService::SCOPES, true) || mb_strlen($label) > 255) {
             echo json_encode(['error' => 'api_key_invalid_parameters', 'message' => $this->lang['sys.api_key_invalid_parameters']]);
             exit();
         }
@@ -867,7 +867,6 @@ use MessagesTrait,
                 'error' => 'api_key_generate_failed',
                 'message' => match (true) {
                     $e instanceof \DomainException => $this->lang['sys.no_access'],
-                    $e instanceof \LogicException => $this->lang['sys.api_key_upgrade_required'],
                     default => $this->lang['sys.error'],
                 },
             ], JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);

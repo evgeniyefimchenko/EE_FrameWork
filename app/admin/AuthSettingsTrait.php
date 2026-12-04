@@ -3,7 +3,6 @@
 namespace app\admin;
 
 use classes\system\AuthProviderRegistry;
-use classes\system\Constants;
 use classes\system\ContentWriteTransaction;
 use classes\system\IntegrationSecretStore;
 use classes\system\OperationResult;
@@ -15,7 +14,7 @@ trait AuthSettingsTrait {
     public function auth_settings(array $params = []): void {
         header('Cache-Control: no-store');
         $action = '/admin/auth_settings';
-        if (!$this->requireAccess([Constants::ADMIN], ['return' => 'admin/auth_settings', 'initiator' => __METHOD__])) {
+        if (!$this->requireCapability('auth.settings', ['return' => 'admin/auth_settings', 'initiator' => __METHOD__])) {
             return;
         }
         $en = ee_get_current_lang_code() === 'EN';

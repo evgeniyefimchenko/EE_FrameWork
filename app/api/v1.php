@@ -26,11 +26,13 @@ final class ControllerV1 extends ControllerBase {
             'success' => true,
             'version' => 'v1',
             'endpoints' => [
+                'GET /api/v1/pages?category_id={id}&language_code={language}',
                 'GET /api/v1/pages/id/{id}',
                 'GET /api/v1/pages/schema?category_id={category_id}',
                 'POST /api/v1/pages',
                 'PUT /api/v1/pages/id/{id}',
                 'PATCH /api/v1/pages/id/{id}',
+                'GET /api/v1/categories?type_id={id}&language_code={language}',
                 'GET /api/v1/categories/id/{id}',
                 'GET /api/v1/categories/schema?type_id={type_id}',
                 'POST /api/v1/categories',
@@ -41,7 +43,7 @@ final class ControllerV1 extends ControllerBase {
                 'header' => 'Authorization: Bearer {api_key}',
                 'alt_header' => 'X-API-Key: {api_key}',
                 'role' => 'admin',
-                'scopes' => [ApiKeyService::SCHEMA_READ, ApiKeyService::CONTENT_WRITE],
+                'scopes' => ApiKeyService::SCOPES,
             ],
         ]);
     }
@@ -64,8 +66,13 @@ final class ControllerV1 extends ControllerBase {
         $this->enforceRateLimit($auth, $method);
         $schemaRead = $method === 'GET' && $params === ['schema'];
         if ($auth['access_scope'] !== ApiKeyService::CONTENT_WRITE
+            && !($auth['access_scope'] === ApiKeyService::CONTENT_READ && $method === 'GET')
             && !($auth['access_scope'] === ApiKeyService::SCHEMA_READ && $schemaRead)) {
             $this->respondJsonError('API key does not grant access to this route.', 'api_scope_forbidden', 403);
+            return;
+        }
+        if (isset($_GET['language_code']) && !is_string($_GET['language_code'])) {
+            $this->respondJsonError('Unsupported content language.', 'validation_error', 422, ['context' => ['field' => 'language_code']]);
             return;
         }
         $service = $this->getContentApi();
@@ -89,6 +96,14 @@ final class ControllerV1 extends ControllerBase {
             return;
         }
         $entityId = $this->extractEntityId($params);
+        if ($method === 'GET' && $params === [] && !array_key_exists('id', $_GET)) {
+            $result = $service->listEntities($entityType, $_GET);
+            if ($result->isSuccess()) {
+                $this->logApiAudit('entity_list', $auth, $entityType, $method);
+            }
+            $this->respondOperationResult($result);
+            return;
+        }
         $payload = $this->readJsonPayload();
         if (isset($_GET['language_code'])) {
             $payload['language_code'] ??= $payload[$entityType]['language_code'] ?? $payload['entity']['language_code'] ?? (string) $_GET['language_code'];
@@ -105,7 +120,7 @@ final class ControllerV1 extends ControllerBase {
                     'language_code' => (string) ($_GET['language_code'] ?? ''),
                 ]);
             }
-            $this->respondOperationResult($result, 200, 404);
+            $this->respondOperationResult($result);
             return;
         }
 

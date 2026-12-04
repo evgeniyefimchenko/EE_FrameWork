@@ -44,19 +44,31 @@ X-API-Key: {api_key}
 
 ```text
 GET    /api/v1/pages/id/{id}
+GET    /api/v1/pages?category_id={category_id}&language_code={language}
 GET    /api/v1/pages/schema?category_id={category_id}
 POST   /api/v1/pages
 PUT    /api/v1/pages/id/{id}
 PATCH  /api/v1/pages/id/{id}
 
 GET    /api/v1/categories/id/{id}
+GET    /api/v1/categories?type_id={type_id}&language_code={language}
 GET    /api/v1/categories/schema?type_id={type_id}
 POST   /api/v1/categories
 PUT    /api/v1/categories/id/{id}
 PATCH  /api/v1/categories/id/{id}
 ```
 
-`language_code` можно передавать в query или payload. Если язык не передан, используется default content language.
+Для коллекций `language_code` обязателен в query. При обращении к схеме или отдельной карточке без явного языка используется основной язык контента. Для записи язык можно передать в query или payload. Явный неизвестный код языка возвращает HTTP 422.
+
+## Поиск и постраничное чтение карточек
+
+Ключ `content:read` разрешает чтение схемы, карточек и коллекций активному администратору. Выдача включает служебные и скрытые записи выбранного контекста. Храните ключ на сервере интеграции.
+
+- `GET /api/v1/pages?category_id=17&language_code=RU` возвращает страницы указанной категории.
+- `GET /api/v1/categories?type_id=4&language_code=RU` возвращает категории указанного типа.
+- Для точного поиска добавьте `set_key`, `property_key`, `field_uid` и `value`. Например, `&set_key=product.details&property_key=product.identifiers&field_uid=sku&value=00123`. Подставьте ключи из схемы. Допустима также пара `set_id` и `property_id`.
+- Поиск сравнивает скалярное значение поля, видимое при GET карточки, включая его значение по умолчанию. Сравнение посимвольное и чувствительно к регистру. Значения `00123` и `123` различаются. Поддерживаются одиночные поля `text`, `textarea`, `number`, `date`, `time`, `datetime-local`, `hidden`, `email` и `phone`.
+- `data.items` содержит ID, заголовок, статус, язык и ID контекста. Записи отсортированы по возрастанию ID. Укажите `limit` от 1 до 100, по умолчанию 25. Передавайте `data.next_after_id` в параметр `after_id` со всеми прежними условиями, пока курсор не станет `null`. При фильтрации за запрос проверяется до 256 кандидатов, поэтому даже пустая страница может иметь продолжение.
 
 ## Schema endpoint
 
@@ -85,7 +97,7 @@ GET /api/v1/categories/schema?type_id=1
 
 Почему schema важна:
 
-- в ней уже есть актуальные `property_id`, `set_id`, `uid`;
+- в ней уже есть переносимые `property_key`, `set_key`, локальные `property_id`, `set_id` и UID полей;
 - choice-поля возвращают допустимые варианты;
 - repeatable и composite fields не нужно собирать наугад;
 - integration client не зависит от имён свойств там, где лучше использовать ID.
@@ -126,7 +138,7 @@ Core-поля можно передавать на верхнем уровне �
 
 Свойства передаются в массиве `properties`.
 
-Для записи передавайте пару `property_id` и `set_id` из схемы. Ссылку по одному `property_id` или по `name` API принимает при единственном совпадении в доступных наборах. При нескольких совпадениях ответ содержит HTTP 422 и `code: ambiguous_property`. При неизвестном свойстве или неверном наборе API возвращает HTTP 422 и `code: validation_error`. Ядро проверяет все ссылки до сохранения. Запись объекта и значений свойств в БД выполняется в одной транзакции.
+Для `POST`, `PATCH` и `PUT` возьмите пару `set_key` и `property_key` из одной записи `data.properties[]`. Поле задается через `fields[].uid`. Для обращения по локальным ID передавайте `set_id` и `property_id`. При одновременной передаче ключей и ID все ссылки должны указывать на одно назначение в текущей схеме. Ссылку по одному свойству API принимает при единственном совпадении в доступных наборах. При нескольких совпадениях ответ содержит HTTP 422 и `code: ambiguous_property`. При неизвестном свойстве или несовместимых ссылках API возвращает HTTP 422 и `code: validation_error`. Ядро проверяет все ссылки до сохранения. Запись объекта и значений свойств выполняется в одной транзакции.
 
 Минимальный пример `POST /api/v1/pages`:
 

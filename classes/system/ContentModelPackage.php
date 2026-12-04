@@ -24,6 +24,7 @@ final class ContentModelPackage {
     private array $ids = [];
     private array $keys = [];
     private array $registered = [];
+    private array $extensions = [];
 
     public function __construct(private string $language) {
         if (!in_array($language, ee_get_content_lang_codes(), true)) {
@@ -40,7 +41,7 @@ final class ContentModelPackage {
             throw new \LogicException('A model package requires its own transaction.');
         }
         $this->db->query($mode === 'plan' ? 'SET TRANSACTION ISOLATION LEVEL REPEATABLE READ' : 'SET TRANSACTION ISOLATION LEVEL SERIALIZABLE');
-        $this->db->query('START TRANSACTION');
+        $this->db->query($mode === 'plan' ? 'START TRANSACTION READ ONLY' : 'START TRANSACTION');
         try {
             $current = $this->snapshot($mode === 'export');
             if ($mode === 'export') {
@@ -59,7 +60,8 @@ final class ContentModelPackage {
                         }
                     }
                 }
-                $result = ['mode' => $mode, 'language_code' => $this->language, 'changes' => $actions];
+                $result = ['mode' => $mode, 'language_code' => $this->language, 'changes' => $actions,
+                    'impact' => array_values(array_column($this->extensions, 'impact'))];
             }
             $this->db->query('COMMIT');
         } catch (\Throwable $e) {
@@ -75,7 +77,7 @@ final class ContentModelPackage {
     }
 
     private function option(string $section, int $id): string {
-        return "content.model.{$this->language}.$section.$id";
+        return ContentModelKeys::option($this->language, $section, $id);
     }
 
     private function remember(string $section, int $id, string $key): void {
@@ -98,6 +100,8 @@ final class ContentModelPackage {
         $bindings = ContentBindingService::listBindings($this->language);
         $ownerIds = array_unique(array_merge(StorageCategoryService::rootIds(), array_column($bindings, 'category_id')));
         foreach (self::DEFINITIONS as $section => [$table, $idField, $columns]) {
+            $prefix = "content.model.{$this->language}.$section.";
+            $reserved = array_fill_keys(array_filter($this->registered, static fn($option) => str_starts_with($option, $prefix), ARRAY_FILTER_USE_KEY), true);
             $select = array_map(fn($field) => match ($field) {
                 'name' => $section === 'owners' ? 'title' : 'name',
                 'parent' => $section === 'owners' ? 'parent_id' : 'parent_type_id',
@@ -127,7 +131,8 @@ final class ContentModelPackage {
                         throw new \DomainException("Storage owner is visible or searchable: $name");
                     }
                 }
-                $identity = $this->registered[$this->option($section, $id)] ?? $section . '.' . substr(hash('sha256', $type . "\0" . $name), 0, 24);
+                $identity = $this->registered[$this->option($section, $id)] ?? ContentModelKeys::candidate($section, $type, $name, $reserved);
+                $reserved[$identity] = true;
                 self::identifier($identity);
                 if (isset($this->ids[$section][$identity])) {
                     throw new \DomainException("Duplicate model key: $section/$identity");
@@ -218,6 +223,7 @@ final class ContentModelPackage {
     }
 
     private function plan(array $current, array $package): array {
+        $this->extensions = [];
         $remove = $package['remove'] ?? [];
         unset($package['remove']);
         self::columns($package, array_keys($current), 'package');
@@ -255,10 +261,23 @@ final class ContentModelPackage {
                 $old = $current[$section][$key] ?? null;
                 if ($old !== null) {
                     $changed = array_values(array_filter($columns, fn($col) => !self::same($old[$col], $row[$col])));
+                    if ($section === 'properties' && in_array('default_values', $changed, true)) {
+                        // Compare the meaning of the old slots, including abbreviated package defaults.
+                        $fields = $current['property_types'][$old['type']]['fields'];
+                        $defaults = static fn(array $input) => PropertyFieldContract::normalizeDefaultFieldsForStorage(
+                            $input, $fields, $old, $old['default_values']);
+                        if (self::same($defaults($old['default_values']), $defaults($row['default_values']))) {
+                            $changed = array_values(array_diff($changed, ['default_values']));
+                        }
+                    }
                     if (!$changed) {
                         continue;
                     }
                     $editable = $section === 'owners' ? [] : ['name', 'description', 'sort'];
+                    if ($section === 'property_types' && in_array('fields', $changed, true)) {
+                        $this->extensions[$key] = $this->planExtension($key, $old, $row, $current, $package);
+                        $editable[] = 'fields';
+                    }
                     if (array_diff($changed, $editable)) {
                         throw new \DomainException("Conflicting existing definition $section/$key: " . implode(', ', $changed) . '. Use a reviewed model migration.');
                     }
@@ -337,6 +356,54 @@ final class ContentModelPackage {
             }
         }
         return $actions;
+    }
+
+    private function planExtension(string $key, array $before, array $after, array $current, array $package): array {
+        $oldFields = PropertyFieldContract::decodeFieldList($before['fields']);
+        $newFields = PropertyFieldContract::decodeFieldList($after['fields']);
+        if (!array_is_list($after['fields']) || count($after['fields']) !== count($newFields)
+            || count($newFields) <= count($oldFields) || !self::same($oldFields, array_slice($newFields, 0, count($oldFields)))) {
+            throw new \DomainException("Only appending optional fields is supported for property_types/$key.");
+        }
+        $added = [];
+        $occupied = array_column(PropertyFieldContract::normalizeTypeFields($oldFields), null, 'uid');
+        foreach (array_slice($newFields, count($oldFields)) as $field) {
+            $uid = $field['uid'] ?? null;
+            self::identifier($uid);
+            if (isset($occupied[$uid]) || str_starts_with($uid, 'legacy_') || array_diff(array_keys($field), ['uid', 'type', 'required'])
+                || !in_array($field['required'] ?? 0, [0, false], true)) {
+                throw new \DomainException("Expected a new optional field with an explicit UID in property_types/$key.");
+            }
+            $added[$uid] = ['uid' => $uid, 'type' => $field['type'], 'required' => 0];
+        }
+        $overrides = [];
+        foreach ($current['properties'] as $propertyKey => $property) {
+            if ($property['type'] !== $key) {
+                continue;
+            }
+            $oldDefaults = PropertyFieldContract::normalizeDefaultFieldsForStorage(
+                $property['default_values'], $oldFields, $property, $property['default_values']);
+            if (array_intersect_key($added, array_column($oldDefaults, null, 'uid'))) {
+                throw new \DomainException("New UID collides with an existing field of properties/$propertyKey.");
+            }
+            $declared = $package['properties'][$propertyKey]['default_values'] ?? [];
+            foreach (PropertyFieldContract::decodeFieldList($declared) as $index => $field) {
+                $uid = $field['uid'] ?? ($newFields[$index]['uid'] ?? null);
+                if (!isset($added[$uid])) {
+                    continue;
+                }
+                if (!in_array($field['required'] ?? 0, [false, 0, '0'], true)) {
+                    throw new \DomainException("New field properties/$propertyKey/$uid must be optional.");
+                }
+                $overrides[$this->ids['properties'][$propertyKey]][$uid] = $field + $added[$uid];
+            }
+        }
+        $typeId = $this->ids['property_types'][$key];
+        $impact = SysClass::getModelObject('admin', 'm_property_lifecycle')->getPropertyTypeImpact($typeId);
+        return [
+            'before' => $before, 'added' => $added, 'defaults' => $overrides,
+            'impact' => ['section' => 'property_types', 'key' => $key, 'added_field_uids' => array_keys($added)] + $impact,
+        ];
     }
 
     private static function same(mixed $a, mixed $b): bool {
@@ -541,8 +608,21 @@ final class ContentModelPackage {
         }
         [$table, $idField] = self::DEFINITIONS[$section];
         if ($op === 'update') {
+            $data = array_intersect_key($row, array_flip($action['fields']));
+            if ($section === 'property_types' && isset($data['fields'])) {
+                $data['fields'] = json_encode($data['fields'], JSON_THROW_ON_ERROR | JSON_UNESCAPED_UNICODE);
+            }
             $this->db->query('UPDATE ?n SET ?u WHERE ?n = ?i AND language_code = ?s', $table,
-                array_intersect_key($row, array_flip($action['fields'])), $idField, $this->ids[$section][$key], $this->language);
+                $data, $idField, $this->ids[$section][$key], $this->language);
+            if ($section === 'property_types' && isset($this->extensions[$key])) {
+                $extension = $this->extensions[$key];
+                $after = $row + ['optional_added_fields' => $extension['added'], 'added_defaults_by_property' => $extension['defaults']];
+                $rebuilt = SysClass::getModelObject('admin', 'm_property_lifecycle')->dispatchPropertyTypeRebuild(
+                    $this->ids[$section][$key], $extension['before'], $after, ['force_sync' => true]);
+                if (($rebuilt['status'] ?? '') !== 'completed' || empty($rebuilt['success'])) {
+                    throw new \DomainException("Could not complete property type rebuild for $key. Finish pending lifecycle jobs and retry.");
+                }
+            }
             return;
         }
         if ($section === 'owners') {

@@ -100,6 +100,15 @@ final class PaymentYookassa extends PaymentGateway {
         return $this->refundState($payment, $remote);
     }
 
+    public function reconcileRefund(array $payment, array $refund): array {
+        if (!empty($refund['remote_id'])) {
+            return $this->fetchRefund($payment, $refund['remote_id']);
+        }
+        $remote = $this->findObject('refunds', ['payment_id' => $payment['remote_id']],
+            fn($item) => ($item['description'] ?? '') === 'EE ' . $refund['reference']);
+        return $this->refundState($payment, $remote);
+    }
+
     private function refundState(array $payment, array $remote): array {
         $this->assertMatch(($remote['payment_id'] ?? '') === $payment['remote_id']
             && is_string($remote['id'] ?? null) && preg_match('/^[a-zA-Z0-9-]{1,128}$/D', $remote['id']) === 1
@@ -109,13 +118,8 @@ final class PaymentYookassa extends PaymentGateway {
     }
 
     public function refund(array $payment, array $refund): array {
-        if (!empty($refund['remote_id'])) {
-            return $this->fetchRefund($payment, $refund['remote_id']);
-        }
-        if (!empty($refund['dispatched_at']) && (int) $refund['dispatch_age'] >= 23 * 3600) {
-            $remote = $this->findObject('refunds', ['payment_id' => $payment['remote_id']],
-                fn($item) => ($item['description'] ?? '') === 'EE ' . $refund['reference']);
-            return $this->refundState($payment, $remote);
+        if (!empty($refund['remote_id']) || (!empty($refund['dispatched_at']) && (int) $refund['dispatch_age'] >= 23 * 3600)) {
+            return $this->reconcileRefund($payment, $refund);
         }
         $this->checkRetryWindow($refund);
         $remote = $this->api('refunds', ['payment_id' => $payment['remote_id'],

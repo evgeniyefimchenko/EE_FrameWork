@@ -490,6 +490,14 @@ final class PropertyFieldContract {
         return $defaultField;
     }
 
+    /** Read a single schema field with the same fallback and normalization used by a card GET. */
+    public static function readScalarFieldValue(array $field, int $position, mixed $storedFields): ?string {
+        $items = self::decodeFieldList($storedFields);
+        $stored = self::valueFieldAt(self::indexByUid($items, false), $items, $field['uid'], $position);
+        $value = self::compactValueField($stored ?? [], $field)['value'];
+        return is_scalar($value) ? (string) $value : null;
+    }
+
     private static function compactValueField(array $submittedItem, array $defaultField): array {
         $type = strtolower(trim((string) ($defaultField['type'] ?? 'text'))) ?: 'text';
         $uid = trim((string) ($defaultField['uid'] ?? $submittedItem['uid'] ?? ''));

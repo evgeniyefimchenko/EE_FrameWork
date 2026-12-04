@@ -381,6 +381,10 @@ abstract class ControllerBase {
         return SysClass::getAccessUser($this->logged_in, $access);
     }
 
+    protected function requireCapability(string $capability, array $options = []): bool {
+        return $this->requireAccess(AccessPolicy::roles($capability), $options);
+    }
+
     /**
      * Единый guard для controller/trait методов.
      */

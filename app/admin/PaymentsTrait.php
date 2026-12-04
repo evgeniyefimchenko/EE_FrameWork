@@ -2,7 +2,6 @@
 
 namespace app\admin;
 
-use classes\system\Constants;
 use classes\system\ContentWriteTransaction;
 use classes\system\IntegrationSecretStore;
 use classes\system\Logger;
@@ -19,7 +18,7 @@ trait PaymentsTrait {
     ];
 
     public function payments(array $params = []): void {
-        if (!$this->requireAccess([Constants::ADMIN], ['initiator' => __METHOD__])) {
+        if (!$this->requireCapability('payments.journal', ['initiator' => __METHOD__])) {
             return;
         }
         if ($params !== []) {
@@ -29,7 +28,8 @@ trait PaymentsTrait {
         header('Cache-Control: no-store');
         $service = new PaymentService();
         if (($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'POST') {
-            if (!$this->requireCsrfRequest(['redirect' => '/admin/payments'])) {
+            if (!$this->requireCapability('payments.settings', ['initiator' => __METHOD__])
+                || !$this->requireCsrfRequest(['redirect' => '/admin/payments'])) {
                 return;
             }
             $this->updatePaymentSettings($service);
@@ -71,7 +71,7 @@ trait PaymentsTrait {
     }
 
     public function payment(array $params = []): void {
-        if (!$this->requireAccess([Constants::ADMIN], ['initiator' => __METHOD__])) {
+        if (!$this->requireCapability('payments.journal', ['initiator' => __METHOD__])) {
             return;
         }
         $id = $this->paymentPositiveInt($params, 0);
@@ -84,7 +84,10 @@ trait PaymentsTrait {
         $url = '/admin/payment/' . $id;
         $tokenName = 'ee_payment_refund_' . $id;
         if (($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'POST') {
-            if (!$this->requireCsrfRequest(['redirect' => $url])) {
+            $action = $this->paymentInput($_POST, 'action');
+            $capability = $action === 'refresh' ? 'payments.reconcile' : 'payments.refund';
+            if (!$this->requireCapability($capability, ['initiator' => __METHOD__])
+                || !$this->requireCsrfRequest(['redirect' => $url])) {
                 return;
             }
             $this->runPaymentAction($service, $id, $tokenName);

@@ -1,6 +1,6 @@
 <?php
 
-use classes\system\Constants;
+use classes\system\AccessPolicy;
 use classes\system\ControllerBase;
 use classes\system\Logger;
 use classes\system\PaymentService;
@@ -21,7 +21,7 @@ final class ControllerManager extends ControllerBase {
             SysClass::handleRedirect(404);
             return;
         }
-        if (!$this->requireAccess([Constants::MANAGER], ['return' => 'manager', 'initiator' => __METHOD__])) {
+        if (!$this->requireCapability('manager.workspace', ['return' => 'manager', 'initiator' => __METHOD__])) {
             return;
         }
         if (!in_array($_SERVER['REQUEST_METHOD'] ?? 'GET', ['GET', 'HEAD'], true)) {
@@ -33,7 +33,8 @@ final class ControllerManager extends ControllerBase {
         $payment = null;
         $status = '';
         $query = is_string($_GET['payment_id'] ?? null) ? trim($_GET['payment_id']) : '';
-        if (array_key_exists('payment_id', $_GET)) {
+        $canLookupPayment = AccessPolicy::allowsRole((int) $this->users->data['user_role'], 'payments.lookup');
+        if ($canLookupPayment && array_key_exists('payment_id', $_GET)) {
             $id = filter_var($query, FILTER_VALIDATE_INT, ['options' => ['min_range' => 1]]);
             if ($id === false) {
                 $status = 'sys.manager_payment_invalid';
@@ -61,6 +62,7 @@ final class ControllerManager extends ControllerBase {
             'notifications' => array_column((array) ($user['notifications'] ?? []), 'text'),
         ]);
         $this->view->set('payment', $payment);
+        $this->view->set('canLookupPayment', $canLookupPayment);
         $this->view->set('paymentQuery', $query);
         $this->view->set('paymentStatus', $status);
         $this->parameters_layout['layout'] = 'manager';

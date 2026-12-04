@@ -3,6 +3,7 @@
 use classes\plugins\SafeMySQL;
 use classes\system\ApiKeyService;
 use classes\system\Constants;
+use classes\system\SysClass;
 
 // @ee-align 257 | @ee-flow 11>3>8 | @ee-intent verify schema access and independent revocation over HTTP
 // Run against a disposable installation with its own loopback HTTP server.
@@ -11,10 +12,10 @@ if (PHP_SAPI !== 'cli') {
     exit;
 }
 
-$options = getopt('', ['base-url:', 'legacy', 'fixture:']);
+$options = getopt('', ['base-url:', 'fixture:']);
 $baseUrl = rtrim((string) ($options['base-url'] ?? ''), '/');
 if (!preg_match('~^http://127\.0\.0\.1:[0-9]{1,5}$~D', $baseUrl)) {
-    fwrite(STDERR, "Usage: php tests/api-keys.php --base-url=http://127.0.0.1:PORT [--legacy] [--fixture=/private/state.json]\n");
+    fwrite(STDERR, "Usage: php tests/api-keys.php --base-url=http://127.0.0.1:PORT [--fixture=/private/state.json]\n");
     exit(2);
 }
 
@@ -56,7 +57,7 @@ function checkHttp(string $base, string $key, string $method, string $path, arra
     return $json;
 }
 
-function checkCardPatch(string $base, string $key, string $fixture): void {
+function checkCardPatch(string $base, string $key, string $readKey, string $fixture): void {
     $state = json_decode(file_get_contents($fixture), true, flags: JSON_THROW_ON_ERROR);
     $card = $state['cards'][0];
     checkKey($card['attachment'] === (string) $state['file_id'] && $state['file_id'] > 0, 'Fixture card must have a linked file.');
@@ -83,17 +84,53 @@ function checkCardPatch(string $base, string $key, string $fixture): void {
         }
     };
 
-    $assertCard(checkHttp($base, $key, 'GET', $route, $params, 200, 'ok'), $card['sku']);
-    $sku = $card['sku'] . '-patch';
+    $assertCard(checkHttp($base, $readKey, 'GET', $route, $params, 200, 'ok'), $card['sku']);
+    $collection = $params + ['category_id' => $state['catalog_id']];
+    $schema = checkHttp($base, $readKey, 'GET', 'pages/schema', $collection, 200, 'ok')['data']['properties'];
+    $matches = array_filter($schema, static fn($row) => $row['property_id'] === $address['property_id'] && $row['set_id'] === $address['set_id']);
+    $definition = reset($matches);
+    checkKey(!empty($definition['property_key']) && !empty($definition['set_key']), 'Portable property keys missing from schema.');
+    $keys = ['set_key' => $definition['set_key'], 'property_key' => $definition['property_key']];
+    $sku = '00123';
+    $createdId = 0;
     try {
-        $updated = checkHttp($base, $key, 'PATCH', $route, $params, 200, 'ok', $payload([['uid' => 'sku', 'value' => $sku]]));
+        $fields = ['fields' => [['uid' => 'sku', 'value' => $sku]]];
+        $updated = checkHttp($base, $key, 'PATCH', $route, $params, 200, 'ok', ['properties' => [$keys + $fields]]);
         $assertCard($updated, $sku);
+        $search = $collection + $keys + ['field_uid' => 'sku'];
+        $found = checkHttp($base, $readKey, 'GET', 'pages', $search + ['value' => $sku], 200, 'ok')['data'];
+        checkKey(array_column($found['items'], 'page_id') === [$card['page_id']], 'Exact SKU lookup returned the wrong cards.');
+        $missing = checkHttp($base, $readKey, 'GET', 'pages', $search + ['value' => '123'], 200, 'ok');
+        checkKey($missing['data']['items'] === [], 'Search discarded leading zeroes.');
+        checkHttp($base, $readKey, 'GET', 'pages', $collection + $keys + ['field_uid' => 'attachment', 'value' => '1'], 422, 'validation_error');
+        checkHttp($base, $readKey, 'GET', 'pages', ['category_id' => $state['catalog_id']], 422, 'validation_error');
+        $first = checkHttp($base, $readKey, 'GET', 'pages', $collection + ['limit' => 1], 200, 'ok')['data'];
+        $next = checkHttp($base, $readKey, 'GET', 'pages', $collection + ['limit' => 1, 'after_id' => $first['next_after_id']], 200, 'ok')['data'];
+        checkKey(array_column($first['items'], 'page_id') === [$card['page_id']] &&
+            array_column($next['items'], 'page_id') === [$state['cards'][1]['page_id']] && $next['next_after_id'] === null, 'Unstable collection cursor.');
+        $categoryParams = $params + ['type_id' => $state['category_type_id']];
+        $categories = checkHttp($base, $readKey, 'GET', 'categories', $categoryParams, 200, 'ok')['data']['items'];
+        checkKey(array_column($categories, 'category_id') === [$state['storage_id'], $state['catalog_id']], 'Category list did not return this type and language.');
+        $created = checkHttp($base, $key, 'POST', 'pages', $params, 201, 'ok', [
+            'page' => ['category_id' => $state['catalog_id'], 'title' => 'api-key-test-' . bin2hex(random_bytes(6))],
+            'properties' => [$keys + ['fields' => [['uid' => 'sku', 'value' => 'test-create']]]],
+        ])['data'];
+        $createdId = (int) $created['entity']['page_id'];
+        $createdFields = array_column($created['properties'], 'fields', 'property_key');
+        checkKey((array_column($createdFields[$keys['property_key']], 'value', 'uid')['sku'] ?? null) === 'test-create', 'POST did not store the field addressed by portable keys.');
+        $assertCard(checkHttp($base, $key, 'PUT', $route, $params, 200, 'ok', ['properties' => [$address + $keys + $fields]]), $sku);
+        checkHttp($base, $key, 'PATCH', $route, $params, 422, 'validation_error', ['properties' => [$keys + ['set_id' => $address['set_id'] + 100] + $fields]]);
+        checkHttp($base, $key, 'PATCH', $route, ['language_code' => 'UNKNOWN'], 422, 'validation_error', $payload([['uid' => 'sku', 'value' => 'invalid-language']]));
         $invalid = checkHttp($base, $key, 'PATCH', $route, $params, 422, 'validation_error', $payload([
             ['uid' => 'sku', 'value' => $sku . '-invalid'], ['uid' => 'unknown', 'value' => 'x'],
         ]));
         checkKey(($invalid['context']['uid'] ?? '') === 'unknown', 'HTTP failed to identify the invalid field.');
         $assertCard(checkHttp($base, $key, 'GET', $route, $params, 200, 'ok'), $sku);
     } finally {
+        if ($createdId > 0) {
+            $deleted = SysClass::getModelObject('admin', 'm_pages')->deletePage($createdId);
+            checkKey($deleted->isSuccess(), 'Could not remove the test page.');
+        }
         $restored = checkHttp($base, $key, 'PATCH', $route, $params, 200, 'ok', $payload([
             ['uid' => 'sku', 'value' => $card['sku']], ['uid' => 'attachment', 'value' => $card['attachment']],
         ]));
@@ -104,79 +141,63 @@ function checkCardPatch(string $base, string $key, string $fixture): void {
 $db = SafeMySQL::gi();
 $owner = (int) $db->getOne('SELECT user_id FROM ?n WHERE user_role = ?i AND active = 2 AND deleted = 0 LIMIT 1', Constants::USERS_TABLE, Constants::ADMIN);
 checkKey($owner > 0, 'Install an active administrator for this test.');
-$legacy = isset($options['legacy']);
-checkKey(ApiKeyService::hasScopeColumn() === !$legacy, 'Test mode does not match the database revision.');
 $label = 'api-keys-test-' . bin2hex(random_bytes(12));
 $fixtureEmail = $label . '@example.invalid';
 $fixtureUser = 0;
 $exitCode = 0;
 try {
-    // Reproduce the exact on-disk representation issued by the previous release.
-    $oldKey = 'eeak_' . bin2hex(random_bytes(24));
-    $db->query('INSERT INTO ?n SET ?u', Constants::USERS_API_KEYS_TABLE, [
-        'user_id' => $owner, 'label' => $label, 'key_prefix' => substr($oldKey, 0, 16), 'key_hash' => hash('sha256', $oldKey),
-    ]);
-    $oldId = (int) $db->insertId();
-    checkKey(ApiKeyService::resolveActiveKey($oldKey)['access_scope'] === ApiKeyService::CONTENT_WRITE, 'Legacy key lost its permissions.');
-    checkHttp($baseUrl, $oldKey, 'PATCH', 'pages/id/0', [], 422, 'missing_entity_id');
-
-    if ($legacy) {
-        try {
-            ApiKeyService::generateForUser($owner, $label, ApiKeyService::SCHEMA_READ);
-            throw new RuntimeException('Issuing a limited key before migration must fail.');
-        } catch (LogicException $e) {
-            checkKey(str_contains($e->getMessage(), 'ops:upgrade'), 'Unexpected rejection for the legacy database.');
-        }
-        checkKey(!ApiKeyService::hasScopeColumn(), 'Key issuance modified the legacy schema.');
-    } else {
-        if (isset($options['fixture'])) {
-            checkCardPatch($baseUrl, $oldKey, $options['fixture']);
-        }
-        $type = $db->getRow('SELECT type_id, language_code FROM ?n ORDER BY type_id LIMIT 1', Constants::CATEGORIES_TYPES_TABLE);
-        checkKey((bool) $type, 'Create a category type on this test installation.');
-        $schemaParams = ['type_id' => $type['type_id'], 'language_code' => $type['language_code']];
-        $agent = ApiKeyService::generateForUser($owner, $label, ApiKeyService::SCHEMA_READ);
-        $second = ApiKeyService::generateForUser($owner, $label, ApiKeyService::SCHEMA_READ);
-        $agentId = (int) $agent['api_key_id'];
-        $key = $agent['api_key'];
-        $oldDigestRecognized = $db->getOne('SELECT 1 FROM ?n WHERE key_hash = ?s', Constants::USERS_API_KEYS_TABLE, hash('sha256', $key));
-        checkKey(!$oldDigestRecognized, 'A previous release would grant full access to a schema key.');
-        $listed = array_map('intval', array_column(ApiKeyService::getActiveKeysForUser($owner), 'api_key_id'));
-        checkKey(!array_diff([$oldId, $agentId, $second['api_key_id']], $listed), 'Issuing a key removed an existing key.');
-        checkKey(!ApiKeyService::revokeForUser(0, $agentId), 'A different owner could revoke a key.');
-        $schema = checkHttp($baseUrl, $key, 'GET', 'categories/schema', $schemaParams, 200, 'ok');
-        checkKey(isset($schema['data']['properties']), 'Schema response is missing properties.');
-        checkHttp($baseUrl, $key, 'GET', 'pages/schema', [], 422, 'validation_error');
-        foreach (['pages', 'categories'] as $entity) {
-            checkHttp($baseUrl, $key, 'GET', "$entity/id/1", [], 403, 'api_scope_forbidden');
-            checkHttp($baseUrl, $key, 'POST', $entity, [], 403, 'api_scope_forbidden');
-            checkHttp($baseUrl, $key, 'PUT', "$entity/id/1", [], 403, 'api_scope_forbidden');
-            checkHttp($baseUrl, $key, 'PATCH', "$entity/id/1", [], 403, 'api_scope_forbidden');
-            checkHttp($baseUrl, $key, 'POST', "$entity/schema", [], 403, 'api_scope_forbidden');
-        }
-        checkKey(ApiKeyService::revokeForUser($owner, $agentId), 'Owner could not revoke the selected key.');
-        checkKey(!ApiKeyService::revokeForUser($owner, $agentId), 'Revoking an inactive key reported a second update.');
-        checkHttp($baseUrl, $key, 'GET', 'categories/schema', $schemaParams, 401, 'api_key_invalid');
-        checkHttp($baseUrl, $second['api_key'], 'GET', 'categories/schema', $schemaParams, 200, 'ok');
-        checkHttp($baseUrl, $oldKey, 'PATCH', 'pages/id/0', [], 422, 'missing_entity_id');
-        $db->query('INSERT INTO ?n SET ?u', Constants::USERS_TABLE, [
-            'email' => $fixtureEmail, 'name' => $label, 'pwd' => '*', 'user_role' => Constants::USER, 'active' => 2, 'comment' => '',
-        ]);
-        $fixtureUser = (int) $db->insertId();
-        try {
-            ApiKeyService::generateForUser($fixtureUser, $label, ApiKeyService::SCHEMA_READ);
-            throw new RuntimeException('Issuing a key for a non-admin must fail.');
-        } catch (DomainException $e) {
-            // The account also takes over a test key below to emulate a role change after issuance.
-        }
-        $db->query('UPDATE ?n SET user_id = ?i WHERE api_key_id = ?i', Constants::USERS_API_KEYS_TABLE, $fixtureUser, $second['api_key_id']);
-        checkHttp($baseUrl, $second['api_key'], 'GET', 'categories/schema', $schemaParams, 403, 'api_role_forbidden');
-        $db->query('UPDATE ?n SET active = 3 WHERE user_id = ?i', Constants::USERS_TABLE, $fixtureUser);
-        checkHttp($baseUrl, $second['api_key'], 'GET', 'categories/schema', $schemaParams, 403, 'api_user_inactive');
-        $db->query('UPDATE ?n SET deleted = 1 WHERE user_id = ?i', Constants::USERS_TABLE, $fixtureUser);
-        checkHttp($baseUrl, $second['api_key'], 'GET', 'categories/schema', $schemaParams, 401, 'api_key_invalid');
+    $writer = ApiKeyService::generateForUser($owner, $label, ApiKeyService::CONTENT_WRITE);
+    $reader = ApiKeyService::generateForUser($owner, $label, ApiKeyService::CONTENT_READ);
+    $writeKey = $writer['api_key'];
+    if (isset($options['fixture'])) {
+        checkCardPatch($baseUrl, $writeKey, $reader['api_key'], $options['fixture']);
     }
-    echo $legacy ? "Legacy API key checks passed.\n" : "Scoped API key checks passed.\n";
+    $type = $db->getRow('SELECT type_id, language_code FROM ?n ORDER BY type_id LIMIT 1', Constants::CATEGORIES_TYPES_TABLE);
+    checkKey((bool) $type, 'Create a category type on this test installation.');
+    $schemaParams = ['type_id' => $type['type_id'], 'language_code' => $type['language_code']];
+    $agent = ApiKeyService::generateForUser($owner, $label, ApiKeyService::SCHEMA_READ);
+    $second = ApiKeyService::generateForUser($owner, $label, ApiKeyService::SCHEMA_READ);
+    $agentId = (int) $agent['api_key_id'];
+    $key = $agent['api_key'];
+    $listed = array_map('intval', array_column(ApiKeyService::getActiveKeysForUser($owner), 'api_key_id'));
+    checkKey(!array_diff([$writer['api_key_id'], $agentId, $second['api_key_id']], $listed), 'Issuing a key removed an existing key.');
+    checkKey(!ApiKeyService::revokeForUser(0, $agentId), 'A different owner could revoke a key.');
+    $schema = checkHttp($baseUrl, $key, 'GET', 'categories/schema', $schemaParams, 200, 'ok');
+    checkKey(isset($schema['data']['properties']), 'Schema response is missing properties.');
+    checkHttp($baseUrl, $key, 'GET', 'pages/schema', [], 422, 'validation_error');
+    checkHttp($baseUrl, $reader['api_key'], 'GET', 'categories/schema', $schemaParams, 200, 'ok');
+    foreach (['pages', 'categories'] as $entity) {
+        checkHttp($baseUrl, $key, 'GET', $entity, [], 403, 'api_scope_forbidden');
+        checkHttp($baseUrl, $reader['api_key'], 'PATCH', "$entity/id/1", [], 403, 'api_scope_forbidden');
+        checkHttp($baseUrl, $reader['api_key'], 'POST', $entity, [], 403, 'api_scope_forbidden');
+        checkHttp($baseUrl, $key, 'GET', "$entity/id/1", [], 403, 'api_scope_forbidden');
+        checkHttp($baseUrl, $key, 'POST', $entity, [], 403, 'api_scope_forbidden');
+        checkHttp($baseUrl, $key, 'PUT', "$entity/id/1", [], 403, 'api_scope_forbidden');
+        checkHttp($baseUrl, $key, 'PATCH', "$entity/id/1", [], 403, 'api_scope_forbidden');
+        checkHttp($baseUrl, $key, 'POST', "$entity/schema", [], 403, 'api_scope_forbidden');
+    }
+    checkKey(ApiKeyService::revokeForUser($owner, $agentId), 'Owner could not revoke the selected key.');
+    checkKey(!ApiKeyService::revokeForUser($owner, $agentId), 'Revoking an inactive key reported a second update.');
+    checkHttp($baseUrl, $key, 'GET', 'categories/schema', $schemaParams, 401, 'api_key_invalid');
+    checkHttp($baseUrl, $second['api_key'], 'GET', 'categories/schema', $schemaParams, 200, 'ok');
+    checkHttp($baseUrl, $writeKey, 'PATCH', 'pages/id/0', [], 422, 'missing_entity_id');
+    $db->query('INSERT INTO ?n SET ?u', Constants::USERS_TABLE, [
+        'email' => $fixtureEmail, 'name' => $label, 'pwd' => '*', 'user_role' => Constants::USER, 'active' => 2, 'comment' => '',
+    ]);
+    $fixtureUser = (int) $db->insertId();
+    try {
+        ApiKeyService::generateForUser($fixtureUser, $label, ApiKeyService::SCHEMA_READ);
+        throw new RuntimeException('Issuing a key for a non-admin must fail.');
+    } catch (DomainException $e) {
+        // The account also takes over a test key below to emulate a role change after issuance.
+    }
+    $db->query('UPDATE ?n SET user_id = ?i WHERE api_key_id = ?i', Constants::USERS_API_KEYS_TABLE, $fixtureUser, $second['api_key_id']);
+    checkHttp($baseUrl, $second['api_key'], 'GET', 'categories/schema', $schemaParams, 403, 'api_role_forbidden');
+    $db->query('UPDATE ?n SET active = 3 WHERE user_id = ?i', Constants::USERS_TABLE, $fixtureUser);
+    checkHttp($baseUrl, $second['api_key'], 'GET', 'categories/schema', $schemaParams, 403, 'api_user_inactive');
+    $db->query('UPDATE ?n SET deleted = 1 WHERE user_id = ?i', Constants::USERS_TABLE, $fixtureUser);
+    checkHttp($baseUrl, $second['api_key'], 'GET', 'categories/schema', $schemaParams, 401, 'api_key_invalid');
+    echo "Scoped API key checks passed.\n";
 } catch (Throwable $e) {
     fwrite(STDERR, $e->getMessage() . PHP_EOL);
     $exitCode = 1;

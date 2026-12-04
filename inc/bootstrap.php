@@ -919,7 +919,7 @@ if (!function_exists('ee_load_raw_config')) {
 
 if (!function_exists('ee_finalize_config')) {
     function ee_finalize_config(array $config): array {
-        // Existing installations keep their configuration when the core is upgraded.
+        // The core version comes from the distributed code.
         $config['ENV_VERSION_CORE'] = ee_load_config_value('ENV_VERSION_CORE');
         $config['ENV_REQUEST_SCHEME'] = ee_get_request_scheme();
         $config['ENV_REQUEST_HOST'] = ee_get_request_host();

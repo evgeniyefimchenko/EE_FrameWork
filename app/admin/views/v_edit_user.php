@@ -205,6 +205,7 @@ $userPropertiesLanguageCode = (string) ($user_properties_language_code ?? (funct
                                 $escape = static fn($value) => htmlspecialchars((string) $value, ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8');
                                 $scopeLabels = [
                                     \classes\system\ApiKeyService::SCHEMA_READ => $lang['sys.api_key_scope_schema'],
+                                    \classes\system\ApiKeyService::CONTENT_READ => $lang['sys.api_key_scope_read'],
                                     \classes\system\ApiKeyService::CONTENT_WRITE => $lang['sys.api_key_scope_content'],
                                 ];
                                 $userId = (int) $user_context['user_id'];

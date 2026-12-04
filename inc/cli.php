@@ -78,9 +78,9 @@ if (!function_exists('ee_cli_registry')) {
                 'description' => 'Print system health report as JSON.',
                 'bootstrap' => false,
             ],
-            'ops:upgrade' => [
-                'file' => $base . 'ops/upgrade.php',
-                'description' => 'Preview schema upgrades. Use --apply to execute pending steps.',
+            'module:check' => [
+                'file' => $base . 'content/module_check.php',
+                'description' => 'Validate project module manifests, routes and capabilities.',
             ],
             'ops:verify-snapshot' => [
                 'file' => $base . 'ops/verify_snapshot.php',

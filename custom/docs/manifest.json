@@ -239,6 +239,15 @@
           "keywords": ["платежи", "эквайринг", "возврат", "payments", "webhook"]
         },
         {
+          "slug": "project-modules",
+          "title": "Проектные модули",
+          "summary": "Декларация маршрутов, прав и пакета свойств.",
+          "description": "Проверка и включение проектных модулей.",
+          "file": "18_ProjectModules.md",
+          "icon": "fa-puzzle-piece",
+          "keywords": ["modules", "routes", "permissions", "content model"]
+        },
+        {
           "slug": "api-reference",
           "title": "API Reference",
           "summary": "Ключевые публичные методы ядра, константы и служебные классы.",

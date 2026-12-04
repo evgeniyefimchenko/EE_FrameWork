@@ -44,7 +44,7 @@ class EEInstallerService {
         $installed = $this->detectInstalled();
 
         if ($this->isLocked($installed) && !$options['force']) {
-            throw new EEInstallException('Установщик закрыт: проект уже установлен. Для повторного запуска используйте CLI с --force и --overwrite-config.');
+            throw new EEInstallException('Установщик закрыт: проект уже установлен. Для новой установки укажите отдельный каталог и базу.');
         }
         if ($installed['config_exists'] && !$options['overwrite_config']) {
             throw new EEInstallException('inc/configuration.php уже существует. Укажите overwrite_config только если вы осознанно заменяете конфиг.');
@@ -344,7 +344,16 @@ class EEInstallerService {
 
     private function testTargetDatabase(array $options): void {
         $mysqli = $this->connect($options['db_host'], $options['db_user'], $options['db_pass'], $options['db_name']);
-        $mysqli->close();
+        try {
+            $tables = $mysqli->query('SHOW FULL TABLES');
+            while ($table = $tables->fetch_row()) {
+                if (str_starts_with(strtolower($table[0]), strtolower($options['db_prefix']))) {
+                    throw new EEInstallException('В базе уже есть объекты с выбранным префиксом. Для чистой установки выберите отдельную базу.');
+                }
+            }
+        } finally {
+            $mysqli->close();
+        }
     }
 
     private function buildConfiguration(array $options): array {

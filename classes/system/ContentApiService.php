@@ -34,6 +34,9 @@ final class ContentApiService {
         }
 
         $languageCode = $this->normalizeLanguageCode($languageCode);
+        if ($languageCode === null) {
+            return OperationResult::validation('Unsupported content language.', ['field' => 'language_code']);
+        }
         $entityData = $this->loadEntityRow($entityType, $entityId, $languageCode);
         if (!is_array($entityData)) {
             return OperationResult::failure('Entity not found.', 'entity_not_found', [
@@ -57,12 +60,15 @@ final class ContentApiService {
             return OperationResult::validation('A positive ' . $contextKey . ' is required.', ['field' => $contextKey]);
         }
         $languageCode = $this->normalizeLanguageCode($languageCode);
-        $context = [$contextKey => $contextId];
-        $typeId = $this->resolveTypeId($entityType, $context, $languageCode);
-        if ($typeId <= 0 || !$this->modelCategoriesTypes->getCategoriesTypeData($typeId, $languageCode)) {
-            return OperationResult::failure('Schema context not found for this language.', 'schema_context_not_found', $context + ['language_code' => $languageCode]);
+        if ($languageCode === null) {
+            return OperationResult::validation('Unsupported content language.', ['field' => 'language_code']);
         }
-
+        $context = [$contextKey => $contextId];
+        $type = $this->getContextType($entityType, $context, $languageCode);
+        if ($type->isFailure()) {
+            return $type;
+        }
+        $typeId = $type->getData()['type_id'];
         $required = [$contextKey, 'title'];
         return OperationResult::success([
             'entity_type' => $entityType,
@@ -75,6 +81,78 @@ final class ContentApiService {
             'entity_defaults' => $context + ['title' => '', 'status' => 'active', 'search_enabled' => 1, 'search_scope_mask' => Constants::SEARCH_SCOPE_ALL],
             'properties' => $this->buildPropertiesPayload($entityType, $typeId, $languageCode),
         ]);
+    }
+
+    public function listEntities(string $entityType, array $query): OperationResult {
+        $page = $entityType === 'page';
+        $contextField = $page ? 'category_id' : 'type_id';
+        $allowed = ['route', $contextField, 'language_code', 'limit', 'after_id', 'set_key', 'set_id', 'property_key', 'property_id', 'field_uid', 'value'];
+        $unknown = array_values(array_diff(array_keys($query), $allowed));
+        if ($unknown || (!$page && $entityType !== 'category')) {
+            return OperationResult::validation('Unsupported collection or query parameter.', ['unknown' => $unknown]);
+        }
+        $language = strtoupper(trim(is_string($query['language_code'] ?? null) ? $query['language_code'] : ''));
+        if (!in_array($language, ee_get_content_lang_codes(), true)) {
+            return OperationResult::validation('Specify a supported content language.', ['field' => 'language_code']);
+        }
+        $context = filter_var($query[$contextField] ?? null, FILTER_VALIDATE_INT, ['options' => ['min_range' => 1]]);
+        $after = filter_var($query['after_id'] ?? 0, FILTER_VALIDATE_INT, ['options' => ['min_range' => 0]]);
+        $limit = filter_var($query['limit'] ?? 25, FILTER_VALIDATE_INT, ['options' => ['min_range' => 1, 'max_range' => 100]]);
+        if ($context === false || $after === false || $limit === false) {
+            return OperationResult::validation('A positive context ID, a nonnegative cursor and a limit of 1 to 100 are required.');
+        }
+        $type = $this->getContextType($entityType, [$contextField => $context], $language);
+        if ($type->isFailure()) {
+            return $type;
+        }
+        $db = SafeMySQL::gi();
+        $id = $page ? 'page_id' : 'category_id';
+        $table = $page ? Constants::PAGES_TABLE : Constants::CATEGORIES_TABLE;
+        $filter = array_intersect_key($query, array_flip(['set_key', 'set_id', 'property_key', 'property_id', 'field_uid', 'value']));
+        $join = '';
+        $valuesColumn = '';
+        $batch = $limit;
+        if ($filter !== []) {
+            if (!is_string($filter['field_uid'] ?? null) || !is_string($filter['value'] ?? null)) {
+                return OperationResult::validation('An exact filter requires field_uid and a string value.');
+            }
+            $definitions = $this->buildPropertiesPayload($entityType, $type->getData()['type_id'], $language);
+            $resolved = $this->resolvePropertyAddress($filter, $definitions);
+            if ($resolved->isFailure()) {
+                return $resolved;
+            }
+            $property = $resolved->getData();
+            $position = array_search($filter['field_uid'], array_column($property['fields'], 'uid'), true);
+            $field = $position === false ? [] : $property['fields'][$position];
+            if (!$field || !empty($field['multiple']) || !empty($field['repeatable_property'])
+                || !in_array($field['type'], ['text', 'number', 'date', 'time', 'datetime-local', 'hidden', 'email', 'phone', 'textarea'], true)) {
+                return OperationResult::validation('An exact filter requires a scalar field assigned to this context.', ['field_uid' => $filter['field_uid']]);
+            }
+            $join = $db->parse(' LEFT JOIN ?n v ON v.entity_id = e.?n AND v.entity_type = ?s AND v.language_code = e.language_code
+                AND v.set_id = ?i AND v.property_id = ?i', Constants::PROPERTY_VALUES_TABLE, $id, $entityType, $property['set_id'], $property['property_id']);
+            $valuesColumn = ', v.property_values';
+            $batch = 256;
+        }
+        $rows = $db->getAll("SELECT e.?n, e.title, e.status$valuesColumn FROM ?n e$join
+            WHERE e.?n = ?i AND e.language_code = ?s AND e.?n > ?i ORDER BY e.?n LIMIT ?i",
+            $id, $table, $contextField, $context, $language, $id, $after, $id, $batch + 1);
+        $items = [];
+        $next = null;
+        foreach ($rows as $offset => $row) {
+            if ($offset === $batch || count($items) === $limit) {
+                $next = $after;
+                break;
+            }
+            $after = (int) $row[$id];
+            if ($filter !== []) {
+                $value = PropertyFieldContract::readScalarFieldValue($field, $position, $row['property_values']);
+                if ($value !== $filter['value']) {
+                    continue;
+                }
+            }
+            $items[] = [$id => $after, $contextField => $context, 'language_code' => $language, 'title' => $row['title'], 'status' => $row['status']];
+        }
+        return OperationResult::success(['items' => $items, 'next_after_id' => $next]);
     }
 
     public function createEntity(string $entityType, array $payload): OperationResult {
@@ -131,7 +209,10 @@ final class ContentApiService {
 
     private function writeEntity(string $entityType, ?int $entityId, array $payload): OperationResult {
         $entityPayload = $this->unwrapEntityPayload($payload, $entityType);
-        $languageCode = $this->normalizeLanguageCode((string) ($payload['language_code'] ?? $entityPayload['language_code'] ?? ''));
+        $languageCode = $this->normalizeLanguageCode($payload['language_code'] ?? $entityPayload['language_code'] ?? '');
+        if ($languageCode === null) {
+            return OperationResult::validation('Unsupported content language.', ['field' => 'language_code']);
+        }
         $properties = $payload['properties'] ?? $entityPayload['properties'] ?? [];
         if (!is_array($properties) || !array_is_list($properties)) {
             return OperationResult::validation('Properties must be a list.');
@@ -244,42 +325,28 @@ final class ContentApiService {
         usort($properties, static fn(array $left, array $right): int =>
             ($left['set_id'] <=> $right['set_id']) ?: ($left['property_id'] <=> $right['property_id'])
         );
+        if ($properties) {
+            $sets = ContentModelKeys::forIds($languageCode, 'property_sets', array_unique(array_column($properties, 'set_id')));
+            $keys = ContentModelKeys::forIds($languageCode, 'properties', array_unique(array_column($properties, 'property_id')));
+            foreach ($properties as $i => $definition) {
+                $properties[$i]['set_key'] = $sets[$definition['set_id']] ?? null;
+                $properties[$i]['property_key'] = $keys[$definition['property_id']] ?? null;
+            }
+        }
         return $properties;
     }
 
     private function preparePropertyWrites(array $properties, array $definitions, bool $creating): OperationResult {
-        $lookup = [];
-        foreach ($definitions as $row) {
-            $lookup['id:' . $row['property_id']][] = $row;
-            $lookup['name:' . mb_strtolower($row['name'])][] = $row;
-        }
-
         $writes = [];
         $seen = [];
         foreach ($properties as $index => $item) {
             if (!is_array($item)) {
                 return OperationResult::validation('Invalid property payload item.', ['index' => $index]);
             }
-            if (isset($item['property_id']) && filter_var($item['property_id'], FILTER_VALIDATE_INT, ['options' => ['min_range' => 1]]) === false) {
-                return OperationResult::validation('property_id must be a positive integer.', ['index' => $index]);
-            }
-            if (isset($item['name']) && !is_string($item['name'])) {
-                return OperationResult::validation('Property name must be a string.', ['index' => $index]);
-            }
-            $propertyId = (int) ($item['property_id'] ?? 0);
-            $name = trim($item['name'] ?? '');
-            $key = $propertyId > 0 ? 'id:' . $propertyId : 'name:' . mb_strtolower($name);
-            $matches = $lookup[$key] ?? [];
-            if (array_key_exists('set_id', $item)) {
-                $setId = filter_var($item['set_id'], FILTER_VALIDATE_INT, ['options' => ['min_range' => 1]]);
-                $matches = array_values(array_filter($matches, static fn(array $row): bool => $row['set_id'] === $setId));
-            }
-            $context = ['index' => $index, 'property_id' => $propertyId, 'name' => $name, 'set_id' => $item['set_id'] ?? null];
-            if (!$matches) {
-                return OperationResult::validation('Property definition is not assigned to the entity in this context.', $context);
-            }
-            if (count($matches) !== 1) {
-                return OperationResult::failure('Ambiguous property reference. Specify property_id and set_id.', 'ambiguous_property', $context);
+            $context = ['index' => $index];
+            $resolved = $this->resolvePropertyAddress($item, $definitions, $context);
+            if ($resolved->isFailure()) {
+                return $resolved;
             }
             $fields = $item['fields'] ?? $item['property_values'] ?? null;
             if (is_string($fields)) {
@@ -288,7 +355,7 @@ final class ContentApiService {
             if (!is_array($fields) || !$fields) {
                 return OperationResult::validation('Property fields must be a non-empty array.', $context);
             }
-            $definition = $matches[0];
+            $definition = $resolved->getData();
             $context['property_id'] = $definition['property_id'];
             $context['set_id'] = $definition['set_id'];
             $address = $definition['set_id'] . ':' . $definition['property_id'];
@@ -314,6 +381,44 @@ final class ContentApiService {
             }
         }
         return OperationResult::success($writes);
+    }
+
+    private function resolvePropertyAddress(array $item, array $definitions, array $context = []): OperationResult {
+        $address = array_intersect_key($item, array_flip(['property_id', 'set_id', 'set_key', 'property_key', 'name']));
+        if (!isset($address['property_id']) && !isset($address['property_key']) && !isset($address['name'])) {
+            return OperationResult::validation('A property ID, key or name is required.', $context);
+        }
+        $matches = $definitions;
+        foreach ($address as $field => $value) {
+            if (str_ends_with($field, '_id')) {
+                $value = is_int($value) || is_string($value)
+                    ? filter_var($value, FILTER_VALIDATE_INT, ['options' => ['min_range' => 1]])
+                    : false;
+                if ($value === false) {
+                    return OperationResult::validation('Property IDs must be positive integers.', $context + ['field' => $field]);
+                }
+            } elseif (!is_string($value) || trim($value) === '') {
+                return OperationResult::validation('Property keys and names must be nonempty strings.', $context + ['field' => $field]);
+            }
+            $matches = array_filter($matches, static fn($row) => $field === 'name'
+                ? mb_strtolower($row['name']) === mb_strtolower(trim($value))
+                : ($row[$field] ?? null) === $value);
+        }
+        if (!$matches) {
+            return OperationResult::validation('The supplied identifiers do not match an assigned property.', $context + $address);
+        }
+        if (count($matches) !== 1) {
+            return OperationResult::failure('Ambiguous property reference. Specify the set and property.', 'ambiguous_property', $context + $address);
+        }
+        return OperationResult::success(reset($matches));
+    }
+
+    private function getContextType(string $entityType, array $context, string $languageCode): OperationResult {
+        $typeId = $this->resolveTypeId($entityType, $context, $languageCode);
+        if ($typeId <= 0 || !$this->modelCategoriesTypes->getCategoriesTypeData($typeId, $languageCode)) {
+            return OperationResult::failure('Schema context not found for this language.', 'schema_context_not_found', $context + ['language_code' => $languageCode]);
+        }
+        return OperationResult::success(['type_id' => $typeId]);
     }
 
     private function resolveTypeId(string $entityType, array $context, string $languageCode): int {
@@ -380,8 +485,15 @@ final class ContentApiService {
         return $entityPayload;
     }
 
-    private function normalizeLanguageCode(string $languageCode): string {
-        return ee_get_default_content_lang_code(strtoupper(trim($languageCode)));
+    private function normalizeLanguageCode(mixed $languageCode): ?string {
+        if (!is_string($languageCode)) {
+            return null;
+        }
+        $code = strtoupper(trim($languageCode));
+        if ($code === '') {
+            return ee_get_default_content_lang_code();
+        }
+        return in_array($code, ee_get_content_lang_codes(), true) ? $code : null;
     }
 
     private function normalizeEntityType(string $entityType): string {

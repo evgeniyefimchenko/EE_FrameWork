@@ -55,8 +55,8 @@ jobs:
           echo "EE_RELEASE_ROOT=$work" >>"$GITHUB_ENV"
           mkdir "$work/source" "$work/target" "$work/recovered"
           test_paths=(. ':(exclude)inc/configuration.php' ':(exclude)uploads/**' ':(exclude)backups/**')
-          git archive e7a2a423fc7430f67e2612b27a1d937a4901ed54 -- "${test_paths[@]}" | tar -x -C "$work/source"
           git archive --format=tar.gz -o "$work/current.tgz" HEAD -- "${test_paths[@]}"
+          tar -xzf "$work/current.tgz" -C "$work/source"
           tar -xzf "$work/current.tgz" -C "$work/target"
           for pair in "source:$EE_DB_A" "target:$EE_DB_B"; do
             dir=${pair%:*}
@@ -66,5 +66,5 @@ jobs:
               --db-host="$EE_DB_HOST" --db-name="$database" --db-user="$EE_DB_USER" --db-pass="$EE_DB_PASSWORD" \
               --proto-language=RU --content-langs=RU,EN --json >"$work/$dir-install.json"
           done
-      - name: Verify upgrade, field writes, HTTP authorization, model transfer and restore
+      - name: Verify fresh installations, role boundaries, model operations and independent restore
         run: bash tests/release.sh "$EE_RELEASE_ROOT" "$EE_RELEASE_ROOT/current.tgz"

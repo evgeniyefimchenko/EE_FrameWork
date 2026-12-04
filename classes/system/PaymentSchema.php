@@ -32,10 +32,13 @@ final class PaymentSchema {
             remote_id VARCHAR(128) CHARACTER SET ascii COLLATE ascii_bin DEFAULT NULL,
             checkout_url TEXT DEFAULT NULL, status VARCHAR(16) NOT NULL DEFAULT 'creating',
             dispatched_at DATETIME DEFAULT NULL, verified_at DATETIME DEFAULT NULL, notified_at DATETIME DEFAULT NULL,
+            reconcile_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+            reconcile_attempts SMALLINT UNSIGNED NOT NULL DEFAULT 0, reconcile_failed_at DATETIME DEFAULT NULL,
             created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
             updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
             UNIQUE KEY remote_payment(provider,mode,profile_hash,remote_id),
-            KEY object_payments(object_type,object_id), KEY payment_filter(provider,mode,status,payment_id)
+            KEY object_payments(object_type,object_id), KEY payment_filter(provider,mode,status,payment_id),
+            KEY payment_reconcile(status,reconcile_at,payment_id)
         ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4", self::PAYMENTS);
         $db->query("CREATE TABLE IF NOT EXISTS ?n (
             refund_id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
@@ -44,9 +47,12 @@ final class PaymentSchema {
             amount_minor BIGINT UNSIGNED NOT NULL, status VARCHAR(16) NOT NULL DEFAULT 'pending',
             remote_id VARCHAR(128) CHARACTER SET ascii COLLATE ascii_bin DEFAULT NULL,
             dispatched_at DATETIME DEFAULT NULL,
+            reconcile_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+            reconcile_attempts SMALLINT UNSIGNED NOT NULL DEFAULT 0, reconcile_failed_at DATETIME DEFAULT NULL,
             created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
             updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
             UNIQUE KEY refund_request(payment_id,request_hash), UNIQUE KEY remote_refund(payment_id,remote_id),
+            KEY refund_reconcile(status,reconcile_at,refund_id),
             FOREIGN KEY (payment_id) REFERENCES ?n(payment_id)
         ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4", self::REFUNDS, self::PAYMENTS);
         $db->query("CREATE TABLE IF NOT EXISTS ?n (

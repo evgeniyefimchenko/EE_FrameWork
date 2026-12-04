@@ -16,6 +16,19 @@ class CronAgentRegistry {
      */
     public static function getHandlers(): array {
         return [
+            // @ee-align 257 | @ee-flow 11>3>8 | @ee-finance 9112
+            'payments.reconcile' => [
+                'title_key' => 'sys.cron_payments_reconcile', 'description_key' => 'sys.cron_payments_reconcile_desc',
+                'payload_example' => [], 'required_payload_keys' => [],
+                'default_agent' => [
+                    'code' => 'payments-reconcile', 'auto_create' => 1, 'required_system' => 1,
+                    'schedule_mode' => 'interval', 'interval_minutes' => 1, 'priority' => 35, 'weight' => 1,
+                    'max_runtime_sec' => 90, 'lock_ttl_sec' => 180, 'retry_delay_sec' => 60, 'is_active' => 1,
+                    'title_ru' => 'Сверка платежей', 'title_en' => 'Reconcile payments',
+                    'description_ru' => 'Проверяет незавершённые платежи и возвраты у исходного шлюза.',
+                    'description_en' => 'Reconciles pending payments and refunds with their original merchant.',
+                ],
+            ],
             'property_lifecycle.next' => [
                 'title_key' => 'sys.cron_handler_property_lifecycle',
                 'description_key' => 'sys.cron_handler_property_lifecycle_desc',
@@ -287,6 +300,7 @@ class CronAgentRegistry {
      */
     public static function runHandler(string $handler, array $payload = [], array $context = []): array {
         return match ($handler) {
+            'payments.reconcile' => self::reconcilePayments(),
             'property_lifecycle.next' => self::runPropertyLifecycleNext($payload, $context),
             'search.popularity.update' => self::runSearchPopularityUpdate($payload, $context),
             'import.profile' => self::runImportProfile($payload, $context),
@@ -300,6 +314,15 @@ class CronAgentRegistry {
                 'data' => [],
             ],
         };
+    }
+
+    private static function reconcilePayments(): array {
+        $result = (new PaymentService())->reconcileDue();
+        return [
+            'success' => $result['failed'] === 0,
+            'status' => $result['failed'] ? 'failed' : ($result['checked'] ? 'completed' : 'noop'),
+            'message' => 'Payment reconciliation batch finished.', 'data' => $result,
+        ];
     }
 
     private static function runPropertyLifecycleNext(array $payload = [], array $context = []): array {

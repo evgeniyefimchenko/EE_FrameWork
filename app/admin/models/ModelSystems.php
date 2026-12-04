@@ -11,6 +11,8 @@ use classes\system\FileSystem;
 use classes\system\ImportMediaQueueService;
 use classes\system\Logger;
 use classes\system\OperationResult;
+use classes\system\PaymentSchema;
+use classes\system\PaymentService;
 use classes\system\Router;
 use classes\system\Users;
 use classes\system\SysClass;
@@ -189,6 +191,9 @@ class ModelSystems {
             Constants::SEARCH_INDEX_TABLE,
             Constants::FILTERS_TABLE,
             Constants::IMPORT_MAP_TABLE,
+            PaymentSchema::PAYMENTS,
+            PaymentSchema::REFUNDS,
+            PaymentSchema::EVENTS,
         ];
         $authTables = [
             Constants::USERS_AUTH_SESSIONS_TABLE,
@@ -254,6 +259,8 @@ class ModelSystems {
             'mail' => $mailSummary,
             'cron' => $cronSummary,
             'lifecycle' => $lifecycleSummary,
+            'payments' => $databaseConnected && $tablesState[PaymentSchema::PAYMENTS] && $tablesState[PaymentSchema::REFUNDS]
+                ? (new PaymentService())->reconciliationHealth() : [],
             'media' => $mediaDiagnostics['summary'] ?? [],
             'media_queue' => $mediaQueueSummary,
             'search' => [
@@ -1372,6 +1379,13 @@ class ModelSystems {
 
     private function buildHealthAlerts(array $report): array {
         $alerts = [];
+        $payments = $report['payments'] ?? [];
+        $stalePayments = ($payments['stale_creating'] ?? 0) + ($payments['stale_pending'] ?? 0) + ($payments['stale_refunds'] ?? 0);
+        $failedOld = $payments['failed_old'] ?? 0;
+        if ($stalePayments || $failedOld) {
+            $alerts[] = $this->makeHealthAlert($failedOld ? 'critical' : 'warning', 'sys.health_payments_title', 'sys.health_payments_message',
+                ['count' => (string) $stalePayments, 'failed' => (string) $failedOld], '/admin/payments', 'sys.payments_title');
+        }
         $install = is_array($report['install'] ?? null) ? $report['install'] : [];
         $paths = is_array($report['paths'] ?? null) ? $report['paths'] : [];
         $storage = is_array($report['storage'] ?? null) ? $report['storage'] : [];

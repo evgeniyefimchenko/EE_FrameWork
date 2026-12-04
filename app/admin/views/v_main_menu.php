@@ -6,6 +6,7 @@ if (!defined('ENV_SITE'))
  * Главное меню админ-панели
  * Настраивается опционально по данным массива
  */
+$role = (int) ($userData['user_role'] ?? 0);
 $menuItems = [
     'menuItems' => [
         'headings' => [
@@ -97,12 +98,12 @@ $menuItems = [
                 ],
             ],
             $lang['sys.system'] => [
-                ...((int) ($userData['user_role'] ?? 0) === \classes\system\Constants::ADMIN ? [[
+                ...(\classes\system\AccessPolicy::allowsRole($role, 'payments.journal') ? [[
                     'title' => $lang['sys.payments_title'],
                     'link' => '/admin/payments',
                     'icon' => 'fa-solid fa-credit-card',
-                ],
-                [
+                ]] : []),
+                ...(\classes\system\AccessPolicy::allowsRole($role, 'auth.settings') ? [[
                     'title' => $lang['sys.auth_settings_title'] ?? ($lang['sys.authorization'] ?? 'Sign-in methods'),
                     'link' => '/admin/auth_settings',
                     'icon' => 'fa-solid fa-right-to-bracket',

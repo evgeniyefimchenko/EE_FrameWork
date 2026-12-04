@@ -15,6 +15,7 @@ $e = static fn(mixed $value): string => htmlspecialchars((string) $value, ENT_QU
 <main class="container py-4 py-lg-5">
     <h1 class="h2 mb-4"><?= $e($lang['sys.manager_workspace']) ?></h1>
     <div class="row g-4">
+        <?php if ($canLookupPayment): ?>
         <section class="col-lg-7" aria-labelledby="manager-payments">
             <div class="card h-100"><div class="card-body p-4">
                 <h2 class="h5" id="manager-payments"><?= $e($lang['sys.manager_payment_lookup']) ?></h2>
@@ -44,6 +45,7 @@ $e = static fn(mixed $value): string => htmlspecialchars((string) $value, ENT_QU
                 <?php endif; ?>
             </div></div>
         </section>
+        <?php endif; ?>
         <section class="col-lg-5" aria-labelledby="manager-profile">
             <div class="card mb-4"><div class="card-body p-4">
                 <h2 class="h5" id="manager-profile"><?= $e($lang['sys.manager_profile']) ?></h2>

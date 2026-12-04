@@ -16,6 +16,7 @@ use classes\helpers\ClassNotifications;
 use classes\system\Constants;
 use classes\system\EntityTranslationService;
 use classes\system\AdminCategoryGroups;
+use classes\system\AccessPolicy;
 use classes\system\OperationResult;
 
 /**
@@ -36,7 +37,7 @@ trait CategoriesTrait {
         /* view */
         $this->getStandardViews();
         $categories_table = $this->getCategoriesDataTable([], $currentContentLanguageCode);
-        $this->view->set('canManageGroups', SysClass::getAccessUser($this->logged_in, [Constants::ADMIN]));
+        $this->view->set('canManageGroups', $this->canAccess(AccessPolicy::roles('catalog.groups.write')));
         $this->view->set('categories_table', $categories_table);
         $this->view->set('availableContentLanguageCodes', ee_get_content_lang_codes());
         $this->view->set('currentContentLanguageCode', $currentContentLanguageCode);
@@ -55,7 +56,7 @@ trait CategoriesTrait {
     }
 
     public function category_group(): void {
-        if (!$this->requireAccess([Constants::ADMIN], ['return' => 'admin/categories'])) {
+        if (!$this->requireCapability('catalog.groups.write', ['return' => 'admin/categories'])) {
             return;
         }
         if (($_SERVER['REQUEST_METHOD'] ?? '') !== 'POST') {

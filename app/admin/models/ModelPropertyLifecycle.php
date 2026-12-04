@@ -369,6 +369,7 @@ class ModelPropertyLifecycle {
             'values_count' => 0,
             'categories_count' => 0,
             'pages_count' => 0,
+            'users_count' => 0,
         ];
 
         if ($typeId <= 0) {
@@ -383,21 +384,16 @@ class ModelPropertyLifecycle {
                 Constants::PROPERTY_SET_TO_PROPERTIES_TABLE,
                 $propertyIds
             );
-            $impact['values_count'] = (int) SafeMySQL::gi()->getOne(
-                'SELECT COUNT(*) FROM ?n WHERE property_id IN (?a)',
+            $counts = SafeMySQL::gi()->getRow(
+                "SELECT COUNT(*) AS values_count,
+                    COUNT(DISTINCT IF(entity_type = 'category', entity_id, NULL)) AS categories_count,
+                    COUNT(DISTINCT IF(entity_type = 'page', entity_id, NULL)) AS pages_count,
+                    COUNT(DISTINCT IF(entity_type = 'user', entity_id, NULL)) AS users_count
+                 FROM ?n WHERE property_id IN (?a)",
                 Constants::PROPERTY_VALUES_TABLE,
                 $propertyIds
             );
-            $impact['categories_count'] = (int) SafeMySQL::gi()->getOne(
-                "SELECT COUNT(DISTINCT entity_id) FROM ?n WHERE property_id IN (?a) AND entity_type = 'category'",
-                Constants::PROPERTY_VALUES_TABLE,
-                $propertyIds
-            );
-            $impact['pages_count'] = (int) SafeMySQL::gi()->getOne(
-                "SELECT COUNT(DISTINCT entity_id) FROM ?n WHERE property_id IN (?a) AND entity_type = 'page'",
-                Constants::PROPERTY_VALUES_TABLE,
-                $propertyIds
-            );
+            $impact = array_replace($impact, array_map('intval', $counts));
         }
 
         return Hook::filter('collectPropertyTypeLifecycleImpact', $impact, $typeId);
@@ -875,6 +871,9 @@ class ModelPropertyLifecycle {
                     }
                 }
                 unset($field);
+                foreach ($afterTypeData['optional_added_fields'] ?? [] as $uid => $field) {
+                    $identified[] = $afterTypeData['added_defaults_by_property'][$lastPropertyId][$uid] ?? $field;
+                }
                 $newDefaults = PropertyFieldContract::normalizeDefaultFieldsForStorage($identified, $afterFields, $property, $identified);
                 $schemas[$lastPropertyId] = [$oldDefaults, $newDefaults];
                 if (!PropertyFieldContract::sameStoredValue($newDefaults, $rawDefaults)) {

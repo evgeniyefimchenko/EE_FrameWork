@@ -79,14 +79,19 @@ try {
             "Local login failed for fixture role $role (HTTP $status, " . ($login['status'] ?? 'no status') . ').');
 
         [$status, $response] = $request($curl, 'manager');
+        [$moduleStatus, $moduleBody] = $request($curl, 'modules/run/release-probe');
         if ($role === Constants::MANAGER) {
             expectAccess(($login['redirect'] ?? '') === '/manager' && $status === 200 && str_contains($response, $email),
                 'The manager did not reach the separate workspace with their own profile.');
+            $moduleData = json_decode($moduleBody, true)['data'] ?? [];
+            expectAccess($moduleStatus === 200 && $moduleData === ['marker' => 'module-workspace', 'user_id' => $id],
+                'The enabled module did not receive the authorized manager.');
             foreach (['admin/payments', 'admin/payment/1', 'admin/auth_settings', 'admin/category_group'] as $route) {
                 expectAccess($request($curl, $route)[0] === 403, "The manager should be denied access to $route.");
             }
         } else {
             expectAccess($status === 403, "The manager workspace should deny role $role.");
+            expectAccess($moduleStatus === 403, "The module should deny role $role.");
         }
         if ($role === Constants::ADMIN) {
             foreach (['admin/payments', 'admin/auth_settings', 'admin/categories'] as $route) {
