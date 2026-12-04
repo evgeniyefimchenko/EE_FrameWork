@@ -29,11 +29,7 @@
                                         <input class="btn btn-default btn-login" type="submit" value="<?= $lang['sys.log_in'] ?>">
                                     </div>                                
                                 </form>
-                                <?php if ((new \classes\system\GoogleAuthProvider())->isConfigured()) { ?>
-                                    <div class="mt-3 text-center">
-                                        <a class="btn btn-outline-dark w-100" href="/auth_consent/provider/google"><?= $lang['sys.continue_with_google'] ?></a>
-                                    </div>
-                                <?php } ?>
+                                <?php require __DIR__ . '/v_auth_provider_links.php'; ?>
                             </div>
                         </div>
                     </div>
@@ -69,11 +65,7 @@
                                     </div>
                                     <input class="btn btn-default btn-register" type="submit" value="<?= $lang['sys.sign_up'] ?>" name="commit">
                                 </form>
-                                <?php if ((new \classes\system\GoogleAuthProvider())->isConfigured()) { ?>
-                                    <div class="mt-3 text-center">
-                                        <a class="btn btn-outline-dark w-100" href="/auth_consent/provider/google"><?= $lang['sys.continue_with_google'] ?></a>
-                                    </div>
-                                <?php } ?>
+                                <?php require __DIR__ . '/v_auth_provider_links.php'; ?>
                             </div>
                         </div>
                     </div>

@@ -56,11 +56,7 @@ $registrationUrl = trim((string) ($linkContent['registration_url'] ?? '/registra
                             <button class="btn btn-default btn-login" type="submit"><?= htmlspecialchars((string) $lang['sys.log_in'], ENT_QUOTES, 'UTF-8') ?></button>
                         </form>
 
-                        <?php if ((new \classes\system\GoogleAuthProvider())->isConfigured()) { ?>
-                            <div class="mt-3">
-                                <a class="btn btn-outline-dark w-100" href="/auth_consent/provider/google"><?= htmlspecialchars((string) $lang['sys.continue_with_google'], ENT_QUOTES, 'UTF-8') ?></a>
-                            </div>
-                        <?php } ?>
+                        <?php require __DIR__ . '/v_auth_provider_links.php'; ?>
 
                         <div class="ee-auth-links">
                             <a href="#" data-auth-page-panel-toggle="recovery"><?= htmlspecialchars((string) $lang['sys.restore_password'], ENT_QUOTES, 'UTF-8') ?></a>

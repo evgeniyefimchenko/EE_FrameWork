@@ -578,6 +578,7 @@ class ModelCategories {
             $result = SafeMySQL::gi()->query($sql_delete_category, Constants::CATEGORIES_TABLE, $categoryId);
             if ($result && SafeMySQL::gi()->affectedRows() > 0) {
                 StorageCategoryService::forget($categoryId);
+                \classes\system\AdminCategoryGroups::forgetCategory($categoryId);
                 EntityTranslationService::removeEntityTranslation('category', (int) $categoryId);
                 Hook::run('afterDeleteCategory', $categoryId, $categoryData, 'delete');
                 SafeMySQL::gi()->query("COMMIT");

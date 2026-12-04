@@ -230,6 +230,15 @@
       "description": "Рабочая шпаргалка по ключевым классам и API ядра.",
       "items": [
         {
+          "slug": "payments",
+          "title": "Приём оплаты",
+          "summary": "Шлюзы, журнал платежей и возвраты.",
+          "description": "Настройка ЮKassa и Т-Банка и вызов PaymentService из проекта.",
+          "file": "17_Payments.md",
+          "icon": "fa-credit-card",
+          "keywords": ["платежи", "эквайринг", "возврат", "payments", "webhook"]
+        },
+        {
           "slug": "api-reference",
           "title": "API Reference",
           "summary": "Ключевые публичные методы ядра, константы и служебные классы.",

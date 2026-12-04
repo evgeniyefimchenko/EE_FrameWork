@@ -12,6 +12,8 @@
 | Добавить характеристику товара, общий телефон или поле профиля. Выбрать владельца значения | [ee-properties](.agents/skills/ee-properties/SKILL.md) |
 | Получить схему по HTTP или изменить одно поле существующей карточки | [ee-content-api](.agents/skills/ee-content-api/SKILL.md) |
 | Перенести определения и назначения на другую установку, посмотреть план изменений | [ee-model-transfer](.agents/skills/ee-model-transfer/SKILL.md) |
+| Подключить оплату объекта, сверку шлюза или возврат | [ee-payments](.agents/skills/ee-payments/SKILL.md) |
+| Подключить OAuth-провайдера или изменить привязку внешней учётной записи | [ee-auth-providers](.agents/skills/ee-auth-providers/SKILL.md) |
 
 ## Штатные классы при разработке на PHP
 

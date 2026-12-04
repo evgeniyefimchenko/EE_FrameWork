@@ -4,6 +4,8 @@ use classes\system\ControllerBase;
 use classes\system\SysClass;
 use classes\system\Session;
 use classes\system\AuthService;
+use classes\system\AuthProviderRegistry;
+use classes\system\CsrfService;
 use classes\system\AuthSessionService;
 use classes\system\Constants;
 use classes\system\EntityPublicUrlService;
@@ -38,8 +40,8 @@ class ControllerIndex Extends ControllerBase {
     private function getFrontAuthorizedLandingUrl(int $userRole): string {
         return match ((int) $userRole) {
             Constants::ADMIN,
-            Constants::SYSTEM => '/admin',
             Constants::MODERATOR,
+            Constants::SYSTEM => '/admin',
             Constants::MANAGER => '/manager',
             default => '/',
         };
@@ -586,16 +588,49 @@ class ControllerIndex Extends ControllerBase {
     }
 
     public function auth($params = []) {
+        header('Cache-Control: no-store');
+        header('Referrer-Policy: no-referrer');
         $authService = new AuthService();
         $first = strtolower(trim((string) ($params[0] ?? '')));
-        if ($first === 'link') {
+        if ($first === 'link' || $first === 'signup') {
             $token = trim((string) ($params[1] ?? ''));
-            $result = $authService->confirmAccountLink($token, true);
+            if (!preg_match('/^[a-f0-9]{64}$/D', $token)) {
+                $this->renderAuthMessagePage($this->lang['sys.authorization'], $this->lang['sys.challenge_invalid']);
+                return;
+            }
+            $action = '/auth/' . $first . '/' . $token;
+            if ($_SERVER['REQUEST_METHOD'] !== 'POST') {
+                $en = ee_get_current_lang_code() === 'EN';
+                $intro = $first === 'signup'
+                    ? ($en ? 'Confirm your email to create your account.' : 'Подтвердите адрес почты для создания учётной записи.')
+                    : ($en ? 'Confirm linking this external sign-in method to your account.' : 'Подтвердите привязку внешнего способа входа к вашей учётной записи.');
+                $this->renderLegalConsentsForm($this->lang['sys.authorization'], $intro,
+                    $action, $this->lang['sys.continue'], '', ['link_confirmation' => true]);
+                return;
+            }
+            if (!CsrfService::isValidForUrl($action, is_string($_POST['csrf'] ?? null) ? $_POST['csrf'] : '')) {
+                $this->renderAuthMessagePage($this->lang['sys.authorization'], $this->lang['sys.challenge_invalid']);
+                return;
+            }
+            $result = $first === 'signup' ? $authService->confirmProviderSignup($token) : $authService->confirmAccountLink($token, true);
+            if ($first === 'signup') {
+                if ($result['status'] === 'success') {
+                    SysClass::handleRedirect(303, $this->getFrontAuthorizedLandingUrlForUserId((int) $result['user_id']));
+                    return;
+                }
+                $message = match ($result['status']) {
+                    'account_link_email_sent' => $this->lang['sys.account_link_email_sent'],
+                    'account_link_mail_failed' => $this->lang['sys.email_sending_error'],
+                    default => $this->lang['sys.challenge_invalid'],
+                };
+                $this->renderAuthMessagePage($this->lang['sys.authorization'], $message, ENV_URL_SITE . '/show_login_form');
+                return;
+            }
             $message = ($result['status'] ?? '') === 'account_link_completed'
                 ? $this->lang['sys.account_link_completed']
                 : $this->lang['sys.challenge_invalid'];
             $redirect = ($result['status'] ?? '') === 'account_link_completed'
-                ? ENV_URL_SITE . '/admin'
+                ? ENV_URL_SITE . $this->getFrontAuthorizedLandingUrlForUserId((int) $result['user_id'])
                 : ENV_URL_SITE . '/show_login_form';
             $this->renderAuthMessagePage($this->lang['sys.authorization'], $message, $redirect);
             return;
@@ -603,16 +638,12 @@ class ControllerIndex Extends ControllerBase {
 
         $provider = $first;
         $providerAction = strtolower(trim((string) ($params[1] ?? '')));
-        if ($provider === '' || $providerAction === '') {
+        if (!isset(AuthProviderRegistry::NAMES[$provider]) || $providerAction === '') {
             SysClass::handleRedirect(200, '/show_login_form');
             return;
         }
 
         if ($providerAction === 'start') {
-            if (empty($this->logged_in) && !LegalConsentService::hasProviderConsent($provider)) {
-                SysClass::handleRedirect(302, '/auth_consent/provider/' . rawurlencode($provider));
-                return;
-            }
             $result = $authService->startProviderAuth($provider);
             if (($result['status'] ?? '') === 'redirect' && !empty($result['redirect_url'])) {
                 header('Location: ' . $result['redirect_url'], true, 302);
@@ -622,19 +653,54 @@ class ControllerIndex Extends ControllerBase {
             return;
         }
 
-        if ($providerAction !== 'callback') {
+        if ($providerAction === 'complete') {
+            $completion = Session::get('oauth_completion_' . $provider);
+            if (!is_array($completion) || ($completion['expires'] ?? 0) <= time()) {
+                $this->renderAuthMessagePage($this->lang['sys.authorization'], $this->lang['sys.challenge_invalid'], ENV_URL_SITE . '/show_login_form');
+                return;
+            }
+            $route = '/auth/' . $provider . '/complete';
+            $error = '';
+            $post = [];
+            if ($_SERVER['REQUEST_METHOD'] === 'POST') {
+                $post = $_POST;
+                if (!CsrfService::isValidForUrl($route, is_string($post['csrf'] ?? null) ? $post['csrf'] : '')
+                    || !hash_equals($completion['ticket'], is_string($post['ticket'] ?? null) ? $post['ticket'] : '')) {
+                    $result = ['status' => 'provider_state_invalid'];
+                } else {
+                    $result = $authService->completeProviderRegistration($provider, $completion['ticket'],
+                        is_string($post['email'] ?? null) ? $post['email'] : '', LegalConsentService::getSubmittedFlags($post));
+                    $error = match ($result['status']) {
+                        'invalid_email' => $this->lang['sys.incorrect_email'] ?? (ee_get_current_lang_code() === 'EN' ? 'Enter a valid email address.' : 'Введите действующий адрес почты.'),
+                        'consent_required' => $this->buildConsentErrorMessage(LegalConsentService::getMissingRequiredKeys($post)),
+                        default => '',
+                    };
+                }
+            }
+            if ($_SERVER['REQUEST_METHOD'] !== 'POST' || $error !== '') {
+                $this->renderLegalConsentsForm($this->lang['sys.sign_up'], $this->lang['sys.provider_consent_intro'], $route, $this->lang['sys.continue'], $error,
+                    $completion + LegalConsentService::getSubmittedFlags($post) + ['email' => is_string($post['email'] ?? null) ? $post['email'] : '']);
+                return;
+            }
+            Session::un_set('oauth_completion_' . $provider);
+        } elseif ($providerAction === 'callback') {
+            $result = $authService->handleProviderCallback($provider, $_GET, LegalConsentService::getProviderConsent($provider));
+        } else {
             SysClass::handleRedirect(200, '/show_login_form');
             return;
         }
 
-        $providerConsent = empty($this->logged_in) ? LegalConsentService::getProviderConsent($provider) : [];
-        $result = $authService->handleProviderCallback($provider, $_GET, $providerConsent);
         $status = (string) ($result['status'] ?? '');
-        if (in_array($status, ['success', 'registered_pending_activation'], true)) {
+        if ($status === 'provider_completion_required') {
+            Session::set('oauth_completion_' . $provider, ['ticket' => $result['ticket'], 'needs_email' => $result['needs_email'], 'expires' => time() + 900]);
+            SysClass::handleRedirect(302, '/auth/' . $provider . '/complete');
+            return;
+        }
+        if (in_array($status, ['success', 'provider_email_sent', 'account_link_email_sent'], true)) {
             LegalConsentService::clearProviderConsent($provider);
         }
         if ($status === 'success') {
-            SysClass::handleRedirect(302, '/admin');
+            SysClass::handleRedirect(302, $this->getFrontAuthorizedLandingUrlForUserId((int) $result['user_id']));
             return;
         }
         if ($status === 'consent_required') {
@@ -643,14 +709,15 @@ class ControllerIndex Extends ControllerBase {
         }
 
         $message = match ($status) {
-            'account_link_email_sent' => $this->lang['sys.account_link_email_sent'],
+            'account_link_email_sent' => $this->lang['sys.account_link_email_sent'] . ' ' . (ee_get_current_lang_code() === 'EN' ? 'Open the link in the browser where you started signing in.' : 'Откройте ссылку в браузере, в котором начали вход.'),
+            'provider_email_sent' => $this->lang['sys.verify_email'] . ' ' . (ee_get_current_lang_code() === 'EN' ? 'Open the link in the browser where you started signing in.' : 'Откройте ссылку в браузере, в котором начали вход.'),
             'pending_activation', 'registered_pending_activation' => $this->lang['sys.verify_email'],
             'deleted' => $this->lang['sys.account_deleted'],
             'blocked' => $this->lang['sys.account_is_blocked'],
             'provider_profile_incomplete' => $this->lang['sys.provider_profile_incomplete'],
             'provider_state_invalid' => $this->lang['sys.provider_state_invalid'],
             'provider_not_configured' => $this->lang['sys.provider_not_configured'],
-            'account_link_mail_failed' => $this->lang['sys.email_sending_error'],
+            'account_link_mail_failed', 'activation_mail_failed' => $this->lang['sys.email_sending_error'],
             default => $this->lang['sys.provider_auth_failed'],
         };
         $this->renderAuthMessagePage($this->lang['sys.authorization'], $message, ENV_URL_SITE . '/show_login_form');
@@ -658,12 +725,15 @@ class ControllerIndex Extends ControllerBase {
 
     public function auth_consent($params = []): void {
         $provider = strtolower(trim((string) ($params[1] ?? '')));
-        if (strtolower(trim((string) ($params[0] ?? ''))) !== 'provider' || $provider === '') {
+        if (strtolower(trim((string) ($params[0] ?? ''))) !== 'provider' || !AuthProviderRegistry::active($provider)) {
             SysClass::handleRedirect(200, '/show_login_form');
             return;
         }
 
         if ($_SERVER['REQUEST_METHOD'] === 'POST') {
+            if (!$this->requireCsrfRequest(['redirect' => '/show_login_form'])) {
+                return;
+            }
             $postData = SysClass::ee_cleanArray($_POST);
             $missingConsentKeys = LegalConsentService::getMissingRequiredKeys($postData);
             if ($missingConsentKeys === []) {
@@ -676,7 +746,7 @@ class ControllerIndex Extends ControllerBase {
                 $this->lang['sys.provider_consent_title'] ?? 'Подтверждение обязательных документов',
                 $this->lang['sys.provider_consent_intro'] ?? 'Перед продолжением через внешний провайдер подтвердите обязательные документы платформы.',
                 ENV_URL_SITE . '/auth_consent/provider/' . rawurlencode($provider),
-                $this->lang['sys.continue_with_google'],
+                $this->lang['sys.continue'],
                 $this->buildConsentErrorMessage($missingConsentKeys),
                 [
                     'provider' => $provider,
@@ -687,16 +757,7 @@ class ControllerIndex Extends ControllerBase {
             return;
         }
 
-        $this->renderLegalConsentsForm(
-            $this->lang['sys.provider_consent_title'] ?? 'Подтверждение обязательных документов',
-            $this->lang['sys.provider_consent_intro'] ?? 'Перед продолжением через внешний провайдер подтвердите обязательные документы платформы.',
-            ENV_URL_SITE . '/auth_consent/provider/' . rawurlencode($provider),
-            $provider === 'google' ? ($this->lang['sys.continue_with_google'] ?? 'Продолжить через Google') : ($this->lang['sys.continue'] ?? 'Продолжить'),
-            '',
-            [
-                'provider' => $provider,
-            ]
-        );
+        SysClass::handleRedirect(302, '/auth/' . $provider . '/start');
     }
 
     public function required_consents($params = []): void {
@@ -837,6 +898,10 @@ class ControllerIndex Extends ControllerBase {
         $this->view->set('legal_form_error', $error);
         $this->view->set('legal_form_provider', (string) ($options['provider'] ?? ''));
         $this->view->set('legal_form_return', (string) ($options['return'] ?? ''));
+        $this->view->set('legal_form_ticket', (string) ($options['ticket'] ?? ''));
+        $this->view->set('legal_form_needs_email', !empty($options['needs_email']));
+        $this->view->set('legal_form_email', (string) ($options['email'] ?? ''));
+        $this->view->set('legal_form_link_confirmation', !empty($options['link_confirmation']));
         $this->view->set('legal_form_privacy_policy_accepted', !empty($options['privacy_policy_accepted']) ? 1 : 0);
         $this->view->set('legal_form_personal_data_consent_accepted', !empty($options['personal_data_consent_accepted']) ? 1 : 0);
         $this->html = $this->view->read('v_legal_consents_form');

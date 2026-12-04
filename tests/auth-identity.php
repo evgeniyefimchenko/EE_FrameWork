@@ -42,7 +42,7 @@ foreach (['v_login_page' => 1, 'v_registration_page' => 1, 'v_login_form' => 2] 
     ob_start();
     require $root . '/app/index/views/' . $template . '.php';
     $html = ob_get_clean();
-    expectIdentity(substr_count($html, 'href="/auth_consent/provider/google"') === ($configured ? $buttons : 0),
+    expectIdentity(substr_count($html, 'href="/auth/google/start"') === ($configured ? $buttons : 0),
         "Unexpected Google sign-in link count in $template.");
 }
 if (!$configured) {
@@ -61,9 +61,12 @@ try {
     parse_str((string) parse_url($start['redirect_url'], PHP_URL_QUERY), $params);
     $state = $params['state'] ?? '';
     $context = ['provider' => 'google', 'browser_proof' => CsrfService::tokenForUrl('/auth/google/callback')];
-    expectIdentity(AuthChallengeService::consumeChallenge('oauth_state', $state, $context) !== null
+    $stateRow = AuthChallengeService::consumeChallenge('oauth_state', $state, $context);
+    $verifier = $stateRow['payload_json']['code_verifier'] ?? '';
+    expectIdentity(strlen($verifier) === 64 && $params['code_challenge'] === rtrim(strtr(base64_encode(hash('sha256', $verifier, true)), '+/', '-_'), '=')
+        && !isset($params['code_verifier']) && $params['code_challenge_method'] === 'S256'
         && AuthChallengeService::getPendingChallengeByToken('oauth_state', $state) === null,
-        'The session-bound Google state was not issued and consumed once.');
+        'The session-bound Google state and PKCE pair were not issued and consumed once.');
 
     $subject = 'identity-test-' . bin2hex(random_bytes(6));
     $email = $subject . '@example.test';
@@ -91,6 +94,25 @@ try {
     $row = AuthIdentityService::findIdentity('google', $subject);
     expectIdentity($repeatId === $id && $row['provider_email'] === $email && (int) $row['provider_email_verified'] === 1,
         'Repeated sign-in without email lost the original identity or its verified email.');
+
+    $pending = AuthChallengeService::createChallenge(null, 'oauth_completion', $context + ['identity' => $google->normalizeIdentity(['sub' => $subject . '-new'])]);
+    $consents = ['privacy_policy_accepted' => 1, 'personal_data_consent_accepted' => 1];
+    expectIdentity($auth->completeProviderRegistration('google', $pending['token'], 'invalid-email', $consents)['status'] === 'invalid_email'
+        && $auth->completeProviderRegistration('google', $pending['token'], $email, [])['status'] === 'consent_required'
+        && AuthChallengeService::getPendingChallengeByToken('oauth_completion', $pending['token']) !== null,
+        'Correctable form errors must preserve the identity until completion.');
+
+    $signupIdentity = $google->normalizeIdentity(['sub' => $subject . '-new', 'name' => 'New customer']);
+    $signupEmail = $subject . '-new@example.test';
+    $signup = AuthChallengeService::createChallenge(null, 'oauth_signup', $context + [
+        'identity' => $signupIdentity, 'email' => $signupEmail, 'consents' => $consents,
+    ]);
+    $new = $auth->confirmProviderSignup($signup['token']);
+    expectIdentity($new['status'] === 'success' && $new['user_id'] > 0
+        && AuthIdentityService::findIdentity('google', $subject . '-new')['provider_email'] === ''
+        && $db->getOne('SELECT email FROM ?n WHERE user_id = ?i', Constants::USERS_TABLE, $new['user_id']) === $signupEmail
+        && $auth->confirmProviderSignup($signup['token'])['status'] === 'challenge_invalid',
+        'First sign-in with a separately verified email should create one active account.');
 } finally {
     $db->query('ROLLBACK');
     if (session_status() === PHP_SESSION_ACTIVE) {

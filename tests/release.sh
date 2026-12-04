@@ -32,7 +32,7 @@ for ((i=0;i<50;i++)); do
 done
 php "$src/tests/api-keys.php" "--base-url=$url" --legacy
 upgrade() { php "$src/inc/cli.php" ops:upgrade "$@"; }
-upgrade | jq -e '.pending == ["api_key_scopes"]' >/dev/null
+upgrade | jq -e '.pending == ["api_key_scopes", "payments"]' >/dev/null
 # Simulate process failure after auto-committed DDL and before the revision is recorded.
 "${sql[@]}" "$EE_DB_A" <<'SQL'
 DELIMITER |
@@ -48,13 +48,17 @@ if upgrade --apply >"$work/interruption.log" 2>&1; then
 fi
 "${sql[@]}" "$EE_DB_A" -e 'DROP TRIGGER ee_release_interrupt'
 test -n "$("${sql[@]}" "$EE_DB_A" -e "SHOW COLUMNS FROM ee_user_api_keys LIKE 'access_scope'")"
-upgrade | jq -e '.revision == "0" and .pending == ["api_key_scopes"]' >/dev/null
-upgrade --apply | jq -e '.applied == ["api_key_scopes"]' >/dev/null
+upgrade | jq -e '.revision == "0" and .pending == ["api_key_scopes", "payments"]' >/dev/null
+upgrade --apply | jq -e '.revision == "2" and .applied == ["api_key_scopes", "payments"]' >/dev/null
 upgrade --apply | jq -e '.pending == [] and .applied == []' >/dev/null
 php "$src/tests/upgrade-fixture.php" check "$src" "$state"
 php "$src/tests/api-keys.php" "--base-url=$url" "--fixture=$state"
 php "$src/tests/auth-identity.php" "--test-root=$src"
 php -d "session.save_path=$work/sessions" "$src/tests/auth-identity.php" "--test-root=$src" --with-secret
+php "$src/tests/auth-providers.php"
+php "$src/tests/category-groups.php" "--test-root=$src"
+php "$src/tests/payments.php" "--test-root=$src"
+php "$src/tests/manager-access.php" "--base-url=$url"
 php "$src/tests/content-fields.php"
 php "$src/tests/content-fields-integration.php" "--test-root=$src"
 php "$src/tests/lifecycle-queue.php" "--test-root=$src"

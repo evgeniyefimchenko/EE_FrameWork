@@ -2,12 +2,11 @@
 
 namespace classes\plugins;
 
-use classes\system\SysClass;
-
 /**
  * Класс взаимодействия с внешними сервисами по средством запросов
  * Реализован по правилам REST API
  */
+// @ee-align 257 | @ee-flow 11>3>8 | @ee-intent keep credentials at the configured destination
 class HTTPRequester {
 
     /**
@@ -18,10 +17,10 @@ class HTTPRequester {
      * @return string Ответ сервера или пустая строка, если запрос не удался или пуст
      * @throws Exception В случае ошибки выполнения запроса
      */
-    public static function HTTPGet(string $url, array $params, array $header = []): string {
+    public static function HTTPGet(string $url, array $params, array $header = [], bool $allowRedirects = false): string {
         $query = http_build_query($params);
-        $urlWithParams = $url . '?' . $query;
-        return HTTPRequester::HTTPRequest($urlWithParams, 'GET', null, $header);
+        $urlWithParams = $query === '' ? $url : $url . (str_contains($url, '?') ? '&' : '?') . $query;
+        return self::HTTPRequest($urlWithParams, 'GET', null, $header, $allowRedirects);
     }
 
     /**
@@ -33,10 +32,10 @@ class HTTPRequester {
      * @return string HTTP-Response body or an empty string if the request fails or is empty
      * @throws Exception В случае ошибки выполнения запроса
      */
-    public static function HTTPPost(string $url, array $params = [], bool $json = false, array $header = []): string {
+    public static function HTTPPost(string $url, array $params = [], bool $json = false, array $header = [], bool $allowRedirects = false): string {
         $query = $json ? json_encode($params) : http_build_query($params);
         $header = $json ? array_merge(['Content-Type: application/json'], $header) : $header;
-        return HTTPRequester::HTTPRequest($url, 'POST', $query, $header);
+        return self::HTTPRequest($url, 'POST', $query, $header, $allowRedirects);
     }
 
     /**
@@ -71,23 +70,27 @@ class HTTPRequester {
      * Отправляет сформированный запрос на удаленный сервер.
      * @param string $url Полный адрес запроса.
      * @param string $method Метод REST API.
-     * @param string|array $params Строка или массив с параметрами.
+     * @param string|array|null $params Строка или массив с параметрами.
      * @param array $header Заголовки запроса.
+     * @param bool $allowRedirects Разрешение перехода по HTTP redirect для публичных запросов.
      * @return string Ответ сервера.
      * @throws Exception В случае ошибки выполнения запроса.
      */
-    public static function HTTPRequest(string $url, string $method = 'POST', $params = [], array $header = []): string {
+    public static function HTTPRequest(string $url, string $method = 'POST', $params = [], array $header = [], bool $allowRedirects = false): string {
+        $method = strtoupper($method);
+        $body = $params === null || in_array($method, ['GET', 'HEAD'], true)
+            ? null
+            : (is_string($params) ? $params : http_build_query($params));
         if (function_exists('curl_init')) {
-            return self::curlRequest($url, $method, $params, $header);
-        } else {
-            return self::streamContextRequest($url, $method, $params, $header);
+            return self::curlRequest($url, $method, $body, $header, $allowRedirects);
         }
+        return self::streamContextRequest($url, $method, $body, $header, $allowRedirects);
     }
 
     /**
      * Выполняет запрос через cURL.
      */
-    private static function curlRequest(string $url, string $method, $params, array $header): string {
+    private static function curlRequest(string $url, string $method, ?string $body, array $header, bool $allowRedirects): string {
         if (!count($header)) {
             $header = ['Content-Type: application/json'];
         }
@@ -97,47 +100,58 @@ class HTTPRequester {
         curl_setopt($curl, CURLOPT_HEADER, false);
         curl_setopt($curl, CURLOPT_CONNECTTIMEOUT, 30);
         curl_setopt($curl, CURLOPT_SSL_VERIFYPEER, true); // Включить проверку SSL
+        curl_setopt($curl, CURLOPT_FOLLOWLOCATION, $allowRedirects);
+        curl_setopt($curl, CURLOPT_MAXREDIRS, 5);
         curl_setopt($curl, CURLOPT_TIMEOUT, 30);
         curl_setopt($curl, CURLOPT_RETURNTRANSFER, true);
         curl_setopt($curl, CURLOPT_CUSTOMREQUEST, $method);
-        if ($method == 'POST') {
-            curl_setopt($curl, CURLOPT_POST, 1);
+        if ($method === 'HEAD') {
+            curl_setopt($curl, CURLOPT_NOBODY, true);
         }
-        if (!is_string($params)) {
-            $params = http_build_query($params);
+        if ($body !== null) {
+            curl_setopt($curl, CURLOPT_POSTFIELDS, $body);
         }
-        curl_setopt($curl, CURLOPT_POSTFIELDS, $params);
         $response = curl_exec($curl);
-        if (curl_errno($curl)) {
-            throw new Exception(curl_error($curl));
+        if ($response === false) {
+            throw new \RuntimeException('HTTP transport failed (' . curl_errno($curl) . ').');
         }
-        curl_close($curl);
+        $status = (int) curl_getinfo($curl, CURLINFO_RESPONSE_CODE);
+        if (!$allowRedirects && $status >= 300 && $status < 400) {
+            throw new \RuntimeException('HTTP redirect is disabled.');
+        }
         return $response;
     }
 
     /**
      * Выполняет запрос через контекст потока PHP.
      */
-    private static function streamContextRequest(string $url, string $method, $params, array $header): string {
-        if (!is_string($params)) {
-            $params = http_build_query($params);
-        }
+    private static function streamContextRequest(string $url, string $method, ?string $body, array $header, bool $allowRedirects): string {
         $contextOptions = [
             'http' => [
                 'method' => $method,
                 'header' => implode("\r\n", $header),
-                'content' => $params,
-                'ignore_errors' => true // Для получения содержимого, даже если возникла ошибка
+                'ignore_errors' => true,
+                'follow_location' => $allowRedirects ? 1 : 0,
+                'max_redirects' => 5,
+                'timeout' => 30,
             ],
             'ssl' => [
                 'verify_peer' => true,
                 'verify_peer_name' => true
             ]
         ];
+        if ($body !== null) {
+            $contextOptions['http']['content'] = $body;
+        }
         $context = stream_context_create($contextOptions);
-        $response = file_get_contents($url, false, $context);
+        http_clear_last_response_headers();
+        $response = @file_get_contents($url, false, $context);
         if ($response === false) {
-            throw new Exception("Ошибка выполнения запроса к $url");
+            throw new \RuntimeException('HTTP stream transport failed.');
+        }
+        $headers = http_get_last_response_headers();
+        if (!$allowRedirects && preg_match('~^HTTP/\S+ 3\d\d\b~', $headers[0] ?? '')) {
+            throw new \RuntimeException('HTTP redirect is disabled.');
         }
         return $response;
     }

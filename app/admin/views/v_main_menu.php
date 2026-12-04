@@ -97,6 +97,16 @@ $menuItems = [
                 ],
             ],
             $lang['sys.system'] => [
+                ...((int) ($userData['user_role'] ?? 0) === \classes\system\Constants::ADMIN ? [[
+                    'title' => $lang['sys.payments_title'],
+                    'link' => '/admin/payments',
+                    'icon' => 'fa-solid fa-credit-card',
+                ],
+                [
+                    'title' => $lang['sys.auth_settings_title'] ?? ($lang['sys.authorization'] ?? 'Sign-in methods'),
+                    'link' => '/admin/auth_settings',
+                    'icon' => 'fa-solid fa-right-to-bracket',
+                ]] : []),
                 [
                     'title' => $lang['sys.ai_settings_menu'] ?? 'ИИ настройки',
                     'link' => '#',

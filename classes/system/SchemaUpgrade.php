@@ -5,7 +5,7 @@ use classes\plugins\SafeMySQL;
 // @ee-align 257 | @ee-flow 11>3>8
 final class SchemaUpgrade {
     private const OPTION = 'ee.schema_revision';
-    private const REVISION = '1';
+    private const REVISION = '2';
 
     public static function run(bool $apply): array {
         $db = SafeMySQL::gi();
@@ -16,11 +16,18 @@ final class SchemaUpgrade {
         try {
             $stored = SysClass::getOption(self::OPTION);
             $revision = $stored === null || $stored === false ? '0' : (string) $stored;
-            if (!in_array($revision, ['0', self::REVISION], true)) {
+            if (!in_array($revision, ['0', '1', self::REVISION], true)) {
                 throw new \RuntimeException('Unsupported schema revision: ' . $revision);
             }
             $hasColumn = ApiKeyService::hasScopeColumn();
-            $pending = $revision !== self::REVISION || !$hasColumn;
+            $hasPayments = PaymentSchema::installed();
+            $pending = [];
+            if ($revision === '0' || !$hasColumn) {
+                $pending[] = 'api_key_scopes';
+            }
+            if ($revision !== self::REVISION || !$hasPayments) {
+                $pending[] = 'payments';
+            }
             if ($apply && $pending) {
                 if (!$hasColumn) {
                     ApiKeyService::upgradeScopes();
@@ -28,12 +35,18 @@ final class SchemaUpgrade {
                 if (!ApiKeyService::hasScopeColumn()) {
                     throw new \RuntimeException('API key scope migration did not complete.');
                 }
+                if (!$hasPayments) {
+                    PaymentSchema::install();
+                }
+                if (!PaymentSchema::installed()) {
+                    throw new \RuntimeException('Payment ledger migration did not complete.');
+                }
                 SysClass::setOption(self::OPTION, self::REVISION);
             }
             return [
                 'revision' => $apply && $pending ? self::REVISION : $revision,
-                'pending' => !$apply && $pending ? ['api_key_scopes'] : [],
-                'applied' => $apply && $pending ? ['api_key_scopes'] : [],
+                'pending' => $apply ? [] : $pending,
+                'applied' => $apply ? $pending : [],
             ];
         } finally {
             if ($apply) {

@@ -473,16 +473,20 @@ class AuthService {
             return ['status' => 'provider_not_configured'];
         }
 
+        $verifier = bin2hex(random_bytes(32));
         $challenge = AuthChallengeService::createChallenge(
             null,
             'oauth_state',
-            $this->providerStateContext($providerService->getProviderKey()) + ['transport' => AuthSessionService::getConfiguredTransport()],
+            $this->providerStateContext($providerService->getProviderKey()) + [
+                'code_verifier' => $verifier,
+                'transport' => AuthSessionService::getConfiguredTransport(),
+            ],
             AuthChallengeService::getDefaultTtl('oauth_state')
         );
 
         return [
             'status' => 'redirect',
-            'redirect_url' => $providerService->startAuth(['state' => $challenge['token']]),
+            'redirect_url' => $providerService->startAuth(['state' => $challenge['token'], 'code_verifier' => $verifier]),
         ];
     }
 
@@ -502,21 +506,69 @@ class AuthService {
         }
 
         try {
+            $queryParams['code_verifier'] = (string) ($oauthState['payload_json']['code_verifier'] ?? '');
             $identity = $providerService->handleCallback($queryParams);
         } catch (\Throwable $e) {
             Logger::error('users_error', 'Ошибка провайдера авторизации', [
                 'provider' => $provider,
-                'message' => $e->getMessage(),
+                'error_type' => $e::class,
             ], [
                 'initiator' => 'provider_callback',
-                'details' => $e->getMessage(),
+                'meta' => ['uri' => '/auth/' . $provider . '/callback'],
+                'include_trace' => false,
             ]);
             return ['status' => 'provider_error'];
         }
 
-        $providerUserId = trim((string) ($identity['provider_user_id'] ?? ''));
+        return $this->finishProviderLogin($provider, $identity, $registrationContext);
+    }
+
+    public function completeProviderRegistration(string $provider, string $ticket, string $submittedEmail, array $consents): array {
+        if (!$this->getProvider($provider)) {
+            return ['status' => 'provider_not_configured'];
+        }
+        $context = $this->providerStateContext($provider);
+        $pending = AuthChallengeService::getPendingChallengeByToken('oauth_completion', $ticket);
+        $payload = $pending['payload_json'] ?? [];
+        if (($payload['provider'] ?? null) !== $provider
+            || !hash_equals($context['browser_proof'], (string) ($payload['browser_proof'] ?? ''))) {
+            return ['status' => 'provider_state_invalid'];
+        }
+        $identity = $payload['identity'];
         $email = trim((string) ($identity['provider_email'] ?? ''));
-        if ($providerUserId === '') {
+        if (!filter_var($email, FILTER_VALIDATE_EMAIL) || strlen($email) > 254) {
+            $email = trim($submittedEmail);
+        }
+        if (!filter_var($email, FILTER_VALIDATE_EMAIL) || strlen($email) > 254) {
+            return ['status' => 'invalid_email'];
+        }
+        if (LegalConsentService::getMissingRequiredKeys($consents) !== []) {
+            return ['status' => 'consent_required'];
+        }
+        if (!AuthChallengeService::consumeChallenge('oauth_completion', $ticket, $context)) {
+            return ['status' => 'provider_state_invalid'];
+        }
+        return $this->finishProviderLogin($provider, $identity, $consents, $email);
+    }
+
+    public function confirmProviderSignup(string $token): array {
+        $pending = AuthChallengeService::getPendingChallengeByToken('oauth_signup', $token);
+        $provider = (string) ($pending['payload_json']['provider'] ?? '');
+        if (!$this->getProvider($provider)) {
+            return ['status' => 'challenge_invalid'];
+        }
+        $challenge = AuthChallengeService::consumeChallenge('oauth_signup', $token, $this->providerStateContext($provider));
+        if (!$challenge) {
+            return ['status' => 'challenge_invalid'];
+        }
+        $payload = $challenge['payload_json'];
+        return $this->finishProviderLogin($provider, $payload['identity'], $payload['consents'], $payload['email'], true);
+    }
+
+    private function finishProviderLogin(string $provider, array $identity, array $registrationContext, ?string $contactEmail = null, bool $emailConfirmedBySite = false): array {
+        $providerUserId = trim((string) ($identity['provider_user_id'] ?? ''));
+        $email = $contactEmail ?? trim((string) ($identity['provider_email'] ?? ''));
+        if ($providerUserId === '' || strlen($providerUserId) > 255) {
             return ['status' => 'provider_profile_incomplete'];
         }
 
@@ -535,11 +587,14 @@ class AuthService {
             return ['status' => 'success', 'user_id' => (int) $linkedUser['user_id']];
         }
 
-        if (!filter_var($email, FILTER_VALIDATE_EMAIL)) {
-            return ['status' => 'provider_profile_incomplete'];
+        $needsEmail = !filter_var($email, FILTER_VALIDATE_EMAIL) || strlen($email) > 254;
+        $existingUser = $needsEmail ? null : $this->getUserByEmail($email, true);
+        if ($needsEmail || (!$existingUser && LegalConsentService::getMissingRequiredKeys($registrationContext) !== [])) {
+            $challenge = AuthChallengeService::createChallenge(null, 'oauth_completion',
+                $this->providerStateContext($provider) + ['identity' => $identity], 900);
+            return ['status' => 'provider_completion_required', 'ticket' => $challenge['token'], 'needs_email' => $needsEmail];
         }
 
-        $existingUser = $this->getUserByEmail($email, true);
         if ($existingUser) {
             $restriction = $this->getLoginRestriction($existingUser);
             if ($restriction !== null) {
@@ -551,14 +606,24 @@ class AuthService {
                 [
                     'provider' => $provider,
                     'identity' => $identity,
+                    'link_email' => $email,
+                    'browser_proof' => $this->providerStateContext($provider)['browser_proof'],
                 ]
             );
             $mailSent = $this->sendChallengeEmail((int) $existingUser['user_id'], 'account_linking', $challenge['token'], $provider);
             return ['status' => $mailSent ? 'account_link_email_sent' : 'account_link_mail_failed'];
         }
 
-        if (LegalConsentService::getMissingRequiredKeys($registrationContext) !== []) {
-            return ['status' => 'consent_required'];
+        $verifiedByProvider = !empty($identity['provider_email_verified']) && $email === ($identity['provider_email'] ?? '');
+        if (!$verifiedByProvider && !$emailConfirmedBySite) {
+            $challenge = AuthChallengeService::createChallenge(null, 'oauth_signup', $this->providerStateContext($provider) + [
+                'identity' => $identity, 'email' => $email, 'consents' => LegalConsentService::getSubmittedFlags($registrationContext),
+            ], (int) ENV_TIME_ACTIVATION);
+            $url = rtrim((string) ENV_URL_SITE, '/') . '/auth/signup/' . $challenge['token'];
+            $sent = ClassMail::sendMail($email, '', 'activation_code', [
+                'activation_link' => '<a href="' . htmlspecialchars($url, ENT_QUOTES) . '">' . htmlspecialchars($url) . '</a>',
+            ]);
+            return ['status' => $sent ? 'provider_email_sent' : 'activation_mail_failed'];
         }
 
         $registration = ContentWriteTransaction::run(function () use ($provider, $identity, $email, $registrationContext): OperationResult {
@@ -567,7 +632,7 @@ class AuthService {
                 'email' => $email,
                 'comment' => '',
                 'user_role' => Constants::USER,
-                'active' => !empty($identity['provider_email_verified']) ? 2 : 1,
+                'active' => 2,
                 'subscribed' => 0,
                 'privacy_policy_accepted' => !empty($registrationContext['privacy_policy_accepted']) ? 1 : 0,
                 'personal_data_consent_accepted' => !empty($registrationContext['personal_data_consent_accepted']) ? 1 : 0,
@@ -582,14 +647,8 @@ class AuthService {
         $userId = $registration->getId();
         $this->sendProfileMessage($userId);
 
-        if (!empty($identity['provider_email_verified'])) {
-            AuthSessionService::establishSession($userId);
-            return ['status' => 'success', 'user_id' => $userId];
-        }
-
-        $challenge = AuthChallengeService::createChallenge($userId, 'activation', ['email' => $email], (int) ENV_TIME_ACTIVATION);
-        $this->sendChallengeEmail($userId, 'activation', $challenge['token']);
-        return ['status' => 'registered_pending_activation', 'user_id' => $userId];
+        AuthSessionService::establishSession($userId);
+        return ['status' => 'success', 'user_id' => $userId];
     }
 
     public function confirmAccountLink(string $token, bool $autoLogin = true): array {
@@ -597,7 +656,10 @@ class AuthService {
 
         $link = ContentWriteTransaction::run(function () use ($token): OperationResult {
             // Commit consumption on a rejected link (ID 0). A database exception rolls it back for retry.
-            $challenge = AuthChallengeService::consumeChallenge('account_linking', $token);
+            $pending = AuthChallengeService::getPendingChallengeByToken('account_linking', $token);
+            $pendingPayload = $pending['payload_json'] ?? [];
+            $expected = isset($pendingPayload['browser_proof']) ? $this->providerStateContext((string) $pendingPayload['provider']) : [];
+            $challenge = AuthChallengeService::consumeChallenge('account_linking', $token, $expected);
             $userId = (int) ($challenge['user_id'] ?? 0);
             $payload = $challenge['payload_json'] ?? [];
             $provider = (string) ($payload['provider'] ?? '');
@@ -607,8 +669,8 @@ class AuthService {
             }
 
             $user = SafeMySQL::gi()->getRow('SELECT email, active, deleted FROM ?n WHERE user_id = ?i FOR UPDATE', Constants::USERS_TABLE, $userId);
-            $email = trim((string) ($identity['provider_email'] ?? ''));
-            if (!$user || $this->getLoginRestriction($user) !== null || $email === '' || strcasecmp($email, trim((string) $user['email'])) !== 0) {
+            $email = trim((string) ($payload['link_email'] ?? $identity['provider_email'] ?? ''));
+            if (!$this->getProvider($provider) || !$user || $this->getLoginRestriction($user) !== null || $email === '' || strcasecmp($email, trim((string) $user['email'])) !== 0) {
                 return OperationResult::success(0);
             }
             try {
@@ -850,10 +912,7 @@ class AuthService {
     }
 
     private function getProvider(string $provider): ?AuthProviderInterface {
-        return match (strtolower(trim($provider))) {
-            'google' => new GoogleAuthProvider(),
-            default => null,
-        };
+        return AuthProviderRegistry::active(strtolower(trim($provider)));
     }
 
     private function sendChallengeEmail(int $userId, string $purpose, string $token, ?string $provider = null): bool {
@@ -887,7 +946,7 @@ class AuthService {
                 '',
                 'account_linking',
                 [
-                    'provider_name' => ucfirst((string) $provider),
+                    'provider_name' => AuthProviderRegistry::NAMES[$provider] ?? ucfirst((string) $provider),
                     'linking_link' => '<a href="' . htmlspecialchars($baseUrl . '/auth/link/' . $token, ENT_QUOTES) . '">Нажми меня</a>',
                 ]
             ),

@@ -1,5 +1,20 @@
 # Changelog
 
+## v5.7.0 - 2026-12-04
+
+<!-- @ee-align 257 | @ee-flow 11>3>8 | @ee-finance 9112 -->
+
+### Added
+
+- Core payment operations with YooKassa and T-Bank adapters, gateway settings, refunds, and a reconciliation journal.
+- Sign-in through VK ID and Yandex ID alongside Google, with individual provider settings.
+- Administrator-defined category groups and a separate read-only manager workspace.
+- Framework skills for integrations with payment and identity providers.
+
+### Upgrade
+
+- Apply the database revision with `php inc/cli.php ops:upgrade --apply` before using the payment module.
+
 ## v5.6.0 - 2026-12-03
 
 <!-- @ee-align 257 | @ee-flow 11>3>8 -->

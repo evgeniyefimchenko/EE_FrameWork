@@ -27,6 +27,8 @@ use app\admin\ImportTrait;
 use app\admin\CronAgentsTrait;
 use app\admin\UrlManagementTrait;
 use app\admin\AiSettingsTrait;
+use app\admin\AuthSettingsTrait;
+use app\admin\PaymentsTrait;
 use classes\helpers\ClassMessages;
 
 /*
@@ -48,7 +50,22 @@ use MessagesTrait,
     ImportTrait,
     CronAgentsTrait,
     UrlManagementTrait,
-    AiSettingsTrait;
+    AiSettingsTrait,
+    AuthSettingsTrait,
+    PaymentsTrait;
+
+    public function __construct($view = null) {
+        parent::__construct($view);
+        if ((int) ($this->users->data['user_role'] ?? 0) !== Constants::MANAGER) {
+            return;
+        }
+        if (ENV_CONTROLLER_ACTION === 'index' && ($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'GET') {
+            SysClass::handleRedirect(302, '/manager');
+            exit;
+        }
+        http_response_code(403);
+        exit($this->lang['sys.no_access'] ?? 'Access denied');
+    }
 
     /**
      * Главная страница админ-панели

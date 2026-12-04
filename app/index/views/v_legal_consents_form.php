@@ -12,6 +12,16 @@
                     <?php } ?>
 
                     <form method="post" action="<?= htmlspecialchars((string) $legal_form_action, ENT_QUOTES) ?>">
+                        <input type="hidden" name="csrf" value="<?= \classes\system\CsrfService::tokenForUrl($legal_form_action) ?>">
+                        <?php if (!empty($legal_form_ticket)) { ?>
+                            <input type="hidden" name="ticket" value="<?= htmlspecialchars($legal_form_ticket, ENT_QUOTES) ?>">
+                        <?php } ?>
+                        <?php if (!empty($legal_form_needs_email)) { ?>
+                            <div class="mb-3">
+                                <label for="provider-email" class="form-label"><?= htmlspecialchars($lang['sys.email']) ?></label>
+                                <input id="provider-email" class="form-control" type="email" name="email" maxlength="254" autocomplete="email" value="<?= htmlspecialchars($legal_form_email, ENT_QUOTES) ?>" required>
+                            </div>
+                        <?php } ?>
                         <?php if (!empty($legal_form_return)) { ?>
                             <input type="hidden" name="return" value="<?= htmlspecialchars((string) $legal_form_return, ENT_QUOTES) ?>">
                         <?php } ?>
@@ -19,6 +29,7 @@
                             <input type="hidden" name="provider" value="<?= htmlspecialchars((string) $legal_form_provider, ENT_QUOTES) ?>">
                         <?php } ?>
 
+                        <?php if (empty($legal_form_link_confirmation)) { ?>
                         <div class="form-check mb-3">
                             <input class="form-check-input" type="checkbox" id="privacy_policy_accepted" name="privacy_policy_accepted" value="1" <?= !empty($legal_form_privacy_policy_accepted) ? 'checked' : '' ?> required>
                             <label class="form-check-label" for="privacy_policy_accepted">
@@ -35,6 +46,7 @@
                             </label>
                         </div>
 
+                        <?php } ?>
                         <button type="submit" class="btn btn-primary"><?= htmlspecialchars((string) $legal_form_submit) ?></button>
                     </form>
                 </div>
