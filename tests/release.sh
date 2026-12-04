@@ -27,7 +27,9 @@ test "$EE_DB_A" != "$EE_DB_C" && test "$EE_DB_B" != "$EE_DB_C" && test "$EE_DB_A
 test "$("${sql[@]}" "$EE_DB_C" -e 'SHOW TABLES')" = ''
 php "$target/tests/upgrade-fixture.php" seed "$src" "$state"
 # All HTTP checks share one loopback address in disposable CI.
-php -r '$p=$argv[1]; $c=require $p; $c["ENV_GUARD_RATE_LIMIT_WRITE_COUNT"]=100; $c["ENV_GUARD_RATE_LIMIT_GET_COUNT"]=200; if (file_put_contents($p, "<?php\nreturn " . var_export($c, true) . ";\n") === false) { exit(1); }' "$src/inc/configuration.php"
+sed -i -E -e "/^[[:space:]]*'ENV_GUARD_RATE_LIMIT_WRITE_COUNT' => /s/[0-9]+,$/100,/" \
+    -e "/^[[:space:]]*'ENV_GUARD_RATE_LIMIT_GET_COUNT' => /s/[0-9]+,$/200,/" "$src/inc/configuration.php"
+php -r '$c=require $argv[1]; exit($c["ENV_GUARD_RATE_LIMIT_WRITE_COUNT"]===100 && $c["ENV_GUARD_RATE_LIMIT_GET_COUNT"]===200 ? 0 : 1);' "$src/inc/configuration.php"
 config_sha=$(sha256sum "$src/inc/configuration.php")
 tar -xzf "$bundle" -C "$src" --exclude='inc/configuration.php' --exclude='./inc/configuration.php' --exclude='uploads/*' --exclude='backups/*'
 test "$(sha256sum "$src/inc/configuration.php")" = "$config_sha"
