@@ -224,6 +224,24 @@ class Users {
         return ['data' => $res, 'total_count' => $total_count];
     }
 
+    /** @ee-align 257 | @ee-flow 11>3>8 | @ee-intent read only the fields needed by the two admin user lists */
+    public function getAdminUsersList(string $order, string $where, int $page, int $limit, bool $deleted = false): array {
+        $db = SafeMySQL::gi();
+        $scope = 'FROM ?n AS u LEFT JOIN ?n AS r ON u.user_role = r.role_id WHERE u.deleted = ?i';
+        $args = [Constants::USERS_TABLE, Constants::USERS_ROLES_TABLE, (int) $deleted];
+        if ($where !== '') {
+            $scope .= ' AND (?p)';
+            $args[] = $where;
+        }
+        $total = (int) $db->getOne('SELECT COUNT(*) ' . $scope, ...$args);
+        $page = min(max(1, $page), max(1, (int) ceil($total / $limit)));
+        $order = $order === '' ? 'u.user_id ASC' : $order . ', u.user_id ASC';
+        $columns = 'u.user_id, u.name, u.email, u.user_role, r.name AS user_role_text, u.active, u.created_at, u.last_activ, u.last_ip';
+        $rows = $db->getAll('SELECT ' . $columns . ' ' . $scope . ' ORDER BY ?p LIMIT ?i, ?i',
+            ...[...$args, $order, ($page - 1) * $limit, $limit]);
+        return ['data' => $rows, 'total_count' => $total, 'page' => $page];
+    }
+
     /**
      * Возвращает персональные настройки пользователя
      * настройки интерфейса, аватар, фото

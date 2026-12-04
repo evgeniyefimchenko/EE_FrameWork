@@ -1,175 +1,189 @@
-/* Управление панелью пересчета фильтров (ФИНАЛЬНАЯ ВЕРСИЯ) */
-$(document).ready(function () {
-    setActiveNavLink('/admin/filters_panel');
-    const t = (key, fallback) => AppCore.getLangVar(key) || fallback;
-
-    const regenerateBtn = $('#regenerate-btn');
-    const regenerateAllBtn = $('#regenerate-all-btn');
-    const categorySelect = $('#category-select');
-    const logOutput = $('#log-output');
-    const tableContainer = $('#filters-table-container');
-    
-    const modalTitle = $('#filterDetailModalLabel span');
-    const modalBody = $('#filterDetailModal .modal-body');
-
-    function escapeHtml(value) {
-        return String(value === null || value === undefined ? '' : value)
-            .replace(/&/g, '&amp;')
-            .replace(/</g, '&lt;')
-            .replace(/>/g, '&gt;')
-            .replace(/"/g, '&quot;')
-            .replace(/'/g, '&#039;');
+// @ee-align 257 | @ee-flow 11>3>8 | @ee-intent keep each filter operation and its result in sync
+(() => {
+    const panel = document.getElementById('facet-panel');
+    if (!panel) {
+        return;
+    }
+    if (typeof setActiveNavLink === 'function') {
+        setActiveNavLink('/admin/filters_panel');
     }
 
-    function normalizeLabel(value) {
-        return String(value === null || value === undefined ? '' : value).replace(/\s+/g, ' ').trim().toLowerCase();
+    const form = document.getElementById('facet-rebuild-form');
+    const status = document.getElementById('facet-operation-status');
+    const table = document.getElementById('filters-table-container');
+    const modal = document.getElementById('filterDetailModal');
+    const modalTitle = document.getElementById('filterDetailModalLabel');
+    const modalBody = modal.querySelector('.modal-body');
+    const ajax = {headers: {'X-Requested-With': 'XMLHttpRequest'}, redirect: 'error'};
+    let rebuilding = false;
+    let detailsRequest = null;
+
+    function showStatus(message, kind) {
+        status.textContent = message;
+        status.className = 'mb-3 alert alert-' + kind;
     }
 
-    function shouldRenderFieldLabel(fieldLabel, propertyName) {
-        const normalizedFieldLabel = normalizeLabel(fieldLabel);
-        return normalizedFieldLabel !== '' && normalizedFieldLabel !== normalizeLabel(propertyName);
+    function setWorking(value) {
+        rebuilding = value;
+        table.setAttribute('aria-busy', String(value));
+        for (const button of panel.querySelectorAll('button[type="submit"]')) {
+            button.disabled = value;
+        }
     }
 
-    $('#filterDetailModal')
-        .on('show.bs.modal', function () {
-            $('body').addClass('filter-detail-modal-open');
-        })
-        .on('hidden.bs.modal', function () {
-            $('body').removeClass('filter-detail-modal-open');
-        });
-
-    function log(message, status = 'info') {
-        let color = '#ffffff';
-        if (status === 'error') color = '#ff8a80';
-        if (status === 'success') color = '#b9f6ca';
-        const timestamp = new Date().toLocaleTimeString();
-        logOutput.append(`[${timestamp}] <span style="color:${color};">${message}</span>\n`);
-        logOutput.scrollTop(logOutput[0].scrollHeight);
-    }
-
-    function updateFiltersTable() {
-        log(t('sys.filters_table_updating', 'Updating table...'));
-        AppCore.sendAjaxRequest('/admin/get_filters_table', {}, 'GET', 'html', 
-            function(response) {
-                tableContainer.html(response);
-                log(t('sys.filters_table_updated', 'Table updated successfully.'), 'success');
-            },
-            function() {
-                log(t('sys.filters_table_update_failed', 'Failed to update table.'), 'error');
-            }
-        );
-    }
-
-    function runRegeneration(entityId) {
-        return new Promise((resolve) => {
-            if (entityId <= 0) {
-                log(t('sys.filters_category_id_invalid', 'Category ID cannot be 0.'), 'error');
-                resolve();
-                return;
-            }
-            log(`${t('sys.filters_regenerate_category_prefix', 'Starting regeneration for category ID')}: ${entityId}...`);
-            regenerateBtn.prop('disabled', true);
-            regenerateAllBtn.prop('disabled', true);
-            AppCore.sendAjaxRequest('/admin/regenerate_filters', { entity_type: 'category', entity_id: entityId }, 'POST', 'json',
-                function (response) {
-                    if (response && response.status === 'success') {
-                        log(`${t('sys.success', 'Success')}: ${response.message}`, 'success');
-                    } else {
-                        log(`${t('sys.error', 'Error')}: ${response.message || t('sys.unknown_server_response', 'Unknown server response.')}`, 'error');
-                    }
-                    regenerateBtn.prop('disabled', false);
-                    regenerateAllBtn.prop('disabled', false);
-                    resolve();
-                },
-                function (xhr, status, error) {
-                    log(`${t('sys.ajax_critical_error', 'Critical AJAX request error')}: ${error}`, 'error');
-                    regenerateBtn.prop('disabled', false);
-                    regenerateAllBtn.prop('disabled', false);
-                    resolve();
-                }
-            );
-        });
-    }
-
-    regenerateBtn.on('click', async function () {
-        const selectedCategoryId = parseInt(categorySelect.val());
-        if (!selectedCategoryId) {
-            log(t('sys.filters_select_category', 'Please choose a category from the list.'), 'error');
+    form.addEventListener('submit', async (event) => {
+        event.preventDefault();
+        if (rebuilding || !event.submitter) {
             return;
         }
-        await runRegeneration(selectedCategoryId);
-        updateFiltersTable();
-    });
 
-    regenerateAllBtn.on('click', async function () {
-        log(t('sys.filters_regenerate_all_start', 'Starting full regeneration for all root categories...'));
-        const categories = categorySelect.find('option');
-        for (const option of categories) {
-            const categoryId = parseInt($(option).val());
-            if (categoryId > 0) {
-                await runRegeneration(categoryId);
+        const button = event.submitter;
+        const body = new FormData(form);
+        body.append(button.name, button.value);
+        const hadFocus = document.activeElement === button;
+        setWorking(true);
+        showStatus(status.dataset.running, 'info');
+        try {
+            const response = await fetch(form.action, {...ajax, method: 'POST', body});
+            const result = await response.json();
+            if (response.status === 409 && result.status === 'busy') {
+                showStatus(status.dataset.busy, 'warning');
+                return;
+            }
+            if (!response.ok || !Number.isInteger(result.processed_count) || !Number.isInteger(result.failed_count)) {
+                throw new Error('Invalid filter regeneration result');
+            }
+
+            const message = status.dataset.result
+                .replace('{processed}', result.processed_count)
+                .replace('{failed}', result.failed_count);
+            const failedIds = (result.failed_category_ids ?? []).map(id => '#' + id).join(', ');
+            const operationResult = failedIds ? message + ' ' + failedIds : message;
+            const kind = result.status === 'success' ? 'success' : result.status === 'partial' ? 'warning' : 'danger';
+            showStatus(operationResult, kind);
+
+            try {
+                const refreshed = await fetch(table.dataset.refreshUrl, ajax);
+                if (!refreshed.ok) {
+                    throw new Error('Could not refresh filters');
+                }
+                const markup = new DOMParser().parseFromString(await refreshed.text(), 'text/html');
+                if (!markup.querySelector('#facet-table-caption')) {
+                    throw new Error('Invalid filter table response');
+                }
+                table.replaceChildren(...markup.body.childNodes);
+            } catch {
+                showStatus(operationResult + ' ' + status.dataset.refreshFailed, kind === 'success' ? 'warning' : kind);
+            }
+        } catch {
+            showStatus(status.dataset.failed, 'danger');
+        } finally {
+            setWorking(false);
+            if (hadFocus && (document.activeElement === document.body || document.activeElement === button)) {
+                const replacement = [...panel.querySelectorAll('button[form="facet-rebuild-form"]')]
+                    .find(item => item.name === button.name && item.value === button.value);
+                (button.isConnected ? button : replacement || table.querySelector('[tabindex]'))?.focus();
             }
         }
-        log(t('sys.filters_regenerate_all_done', 'Full regeneration completed.'), 'success');
-        updateFiltersTable();
     });
 
-    $(document).on('click', '.view-filter-details', function() {
-        const entityId = $(this).data('entity-id');
-        const entityName = $(this).data('entity-name');
+    function element(tag, value) {
+        const node = document.createElement(tag);
+        node.textContent = value;
+        return node;
+    }
 
-        modalTitle.text(entityName + ' (ID: ' + entityId + ')');
-        modalBody.html('<p class="text-center">' + t('sys.loading', 'Loading...') + '</p>');
-        
-        AppCore.sendAjaxRequest('/admin/get_filter_details', {entity_id: entityId}, 'POST', 'json',
-            function(response) {
-                if (response.status === 'success' && response.data.length > 0) {
-                    let html = '<dl class="dl-horizontal">';
-                    response.data.forEach(function(filter) {
-                        try {
-                            const payload = JSON.parse(filter.filter_options);
-                            const fields = Array.isArray(payload.fields)
-                                ? payload.fields
-                                : [payload];
-                            const propertyName = filter.property_name || '';
-                            html += `<dt>${escapeHtml(propertyName)}</dt>`;
-                            let fieldsHtml = '';
-                            fields.forEach(field => {
-                                const fieldLabel = field.label || propertyName;
-                                const renderFieldLabel = shouldRenderFieldLabel(fieldLabel, propertyName);
-                                const fieldTitle = renderFieldLabel ? `<strong>${escapeHtml(fieldLabel)}</strong>: ` : '';
-                                if (field.filter_type === 'range') {
-                                    fieldsHtml += `<div>${fieldTitle}${t('sys.range_from', 'range from')} ${escapeHtml(field.min_value)} ${t('sys.range_to', 'to')} ${escapeHtml(field.max_value)}, ${t('sys.found_count', 'found')} ${parseInt(field.count || 0, 10)} ${t('sys.items_short', 'items')}</div>`;
-                                    return;
-                                }
-                                if (field.filter_type === 'options' && Array.isArray(field.options) && field.options.length > 0) {
-                                    let optionsHtml = '<ul>';
-                                    field.options.forEach(opt => {
-                                        optionsHtml += `<li>${escapeHtml(opt.label)} (ID: ${escapeHtml(opt.id)}) - ${parseInt(opt.count || 0, 10)} ${t('sys.items_short', 'items')}</li>`;
-                                    });
-                                    optionsHtml += '</ul>';
-                                    fieldsHtml += `<div>${renderFieldLabel ? `<strong>${escapeHtml(fieldLabel)}</strong>` : ''}${optionsHtml}</div>`;
-                                }
-                            });
-                            if (fieldsHtml) {
-                                html += `<dd>${fieldsHtml}</dd>`;
-                            } else {
-                                html += `<dd>${t('sys.no_data_to_display', 'No data to display.')}</dd>`;
-                            }
-                        } catch (e) {
-                            console.error(t('sys.filters_json_parse_error', 'Filter JSON parsing error:'), filter);
-                            html += `<dd>${t('sys.display_error', 'Display error.')}</dd>`;
+    function translated(key) {
+        return typeof AppCore === 'undefined' ? '' : AppCore.getLangVar(key) || '';
+    }
+
+    function renderDetails(filters) {
+        const list = document.createElement('dl');
+        for (const filter of filters) {
+            list.append(element('dt', filter.property_name ?? ''));
+            const details = document.createElement('dd');
+            try {
+                const payload = JSON.parse(filter.filter_options);
+                const fields = Array.isArray(payload.fields) ? payload.fields : [payload];
+                for (const field of fields) {
+                    const label = String(field.label ?? '');
+                    const showLabel = label.trim().toLowerCase() !== String(filter.property_name ?? '').trim().toLowerCase();
+                    if (showLabel && label !== '') {
+                        details.append(element('strong', label));
+                    }
+                    if (field.filter_type === 'range') {
+                        details.append(element('div', [
+                            translated('sys.range_from'), field.min_value,
+                            translated('sys.range_to'), field.max_value,
+                            translated('sys.found_count'), field.count ?? 0,
+                        ].join(' ')));
+                    }
+                    if (field.filter_type === 'options' && Array.isArray(field.options)) {
+                        const options = document.createElement('ul');
+                        for (const option of field.options) {
+                            options.append(element('li', option.label + ' (' + (option.count ?? 0) + ')'));
                         }
-                    });
-                    html += '</dl>';
-                    modalBody.html(html);
-                } else {
-                    modalBody.html('<p class="text-center">' + t('sys.filters_no_generated', 'No generated filters for this category.') + '</p>');
+                        details.append(options);
+                    }
                 }
-            },
-            function() {
-                modalBody.html('<p class="text-center text-danger">' + t('sys.server_request_error', 'Server request error.') + '</p>');
+            } catch {
+                details.append(element('p', modalBody.dataset.error));
             }
-        );
+            if (!details.hasChildNodes()) {
+                details.append(element('p', modalBody.dataset.empty));
+            }
+            list.append(details);
+        }
+        modalBody.replaceChildren(list);
+    }
+
+    modal.addEventListener('show.bs.modal', async (event) => {
+        document.body.classList.add('filter-detail-modal-open');
+        const trigger = event.relatedTarget;
+        if (!trigger?.dataset.entityId) {
+            return;
+        }
+
+        detailsRequest?.abort();
+        const request = new AbortController();
+        detailsRequest = request;
+        modalTitle.textContent = trigger.dataset.entityName + ' (#' + trigger.dataset.entityId + ')';
+        modalBody.setAttribute('aria-busy', 'true');
+        modalBody.replaceChildren(element('p', modalBody.dataset.loading));
+        const url = new URL('/admin/get_filter_details', window.location.origin);
+        url.searchParams.set('language_code', form.elements.language_code.value);
+        url.searchParams.set('entity_id', trigger.dataset.entityId);
+
+        try {
+            const response = await fetch(url, {...ajax, signal: request.signal});
+            const payload = await response.json();
+            if (!response.ok || payload.status !== 'success' || !Array.isArray(payload.data)) {
+                throw new Error('Invalid filter details response');
+            }
+            if (detailsRequest === request) {
+                if (payload.data.length > 0) {
+                    renderDetails(payload.data);
+                } else {
+                    modalBody.replaceChildren(element('p', modalBody.dataset.empty));
+                }
+            }
+        } catch {
+            if (detailsRequest === request && !request.signal.aborted) {
+                modalBody.replaceChildren(element('p', modalBody.dataset.error));
+            }
+        } finally {
+            if (detailsRequest === request) {
+                modalBody.setAttribute('aria-busy', 'false');
+            }
+        }
     });
-});
+
+    modal.addEventListener('hide.bs.modal', () => {
+        detailsRequest?.abort();
+        detailsRequest = null;
+        modalBody.setAttribute('aria-busy', 'false');
+    });
+    modal.addEventListener('hidden.bs.modal', () => {
+        document.body.classList.remove('filter-detail-modal-open');
+    });
+})();

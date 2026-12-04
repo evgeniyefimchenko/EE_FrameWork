@@ -1,102 +1,140 @@
 <?php
 if (!defined('ENV_SITE')) exit(header('Location: /', true, 301));
 
-// ==================================================================
-// БЛОК 1: Рендеринг только таблицы (для AJAX-запросов)
-// ==================================================================
-if (empty($is_full_page_load)) {
+// @ee-align 257 | @ee-flow 11>3>8 | @ee-intent keep filter scope and outcome visible
+$escape = static fn(mixed $value): string => htmlspecialchars((string) $value, ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8');
+$label = static fn(string $key): string => $escape($lang[$key] ?? '');
+$pageUrl = static fn(int $page): string => '/admin/filters_panel?' . http_build_query([
+    'language_code' => $facetLanguage,
+    'q' => $facetSearch,
+    'page' => $page,
+], '', '&', PHP_QUERY_RFC3986);
 
-    // Если флаг не установлен (или false), выводим только таблицу и выходим
+$renderFacetTable = static function () use ($escape, $label, $pageUrl, $facetTable) {
+    $page = $facetTable['page'];
+    $pages = $facetTable['pages'];
     ?>
-    <table class="table table-hover">
-        <thead>
-            <tr>
-                <th><?= $lang['sys.category'] ?? 'Категория' ?></th>
-                <th><?= $lang['sys.filters_count'] ?? 'Кол-во фильтров' ?></th>
-                <th><?= $lang['sys.last_recalculation'] ?? 'Последний пересчет' ?></th>
-            </tr>
-        </thead>
-        <tbody>
-            <?php if (!empty($existingFilters)): ?>
-                <?php foreach ($existingFilters as $filter): ?>
-                    <tr>
-                        <td><?= htmlspecialchars($filter['entity_name']) ?> (ID: <?= (int)$filter['entity_id'] ?>)</td>
-                        <td>
-                            <button type="button" class="btn btn-primary btn-sm view-filter-details" 
-                                    data-bs-toggle="modal" data-bs-target="#filterDetailModal" 
-                                    data-entity-id="<?= (int)$filter['entity_id'] ?>" 
-                                    data-entity-name="<?= htmlspecialchars($filter['entity_name']) ?>">
-                                <?= (int)$filter['filters_count'] ?>
-                            </button>
-                        </td>
-                        <td><?= htmlspecialchars($filter['last_recalculation']) ?></td>
-                    </tr>
-                <?php endforeach; ?>
-            <?php else: ?>
+    <div class="table-responsive" tabindex="0" role="region" aria-labelledby="facet-table-caption">
+        <table class="table table-hover align-middle mb-0">
+            <caption class="visually-hidden" id="facet-table-caption"><?= $label('sys.filters_management') ?></caption>
+            <thead>
                 <tr>
-                    <td colspan="3" class="text-center"><?= $lang['sys.no_filters_generated'] ?? 'Фильтры еще не были сгенерированы.' ?></td>
+                    <th scope="col"><?= $label('sys.category') ?></th>
+                    <th scope="col"><?= $label('sys.facet_property_count') ?></th>
+                    <th scope="col"><?= $label('sys.facet_last_recalculation') ?></th>
+                    <th scope="col"><span class="visually-hidden"><?= $label('sys.details') ?></span></th>
                 </tr>
+            </thead>
+            <tbody>
+            <?php foreach ($facetTable['rows'] as $category): ?>
+                <tr>
+                    <th scope="row">
+                        <?= $escape($category['entity_name']) ?>
+                        <small class="text-body-secondary fw-normal">#<?= (int) $category['entity_id'] ?></small>
+                    </th>
+                    <td>
+                    <?php if ($category['filters_count'] > 0): ?>
+                        <button type="button" class="btn btn-sm btn-outline-secondary" data-bs-toggle="modal"
+                                data-bs-target="#filterDetailModal" data-entity-id="<?= (int) $category['entity_id'] ?>"
+                                data-entity-name="<?= $escape($category['entity_name']) ?>">
+                            <?= $label('sys.details') ?> (<?= (int) $category['filters_count'] ?>)
+                        </button>
+                    <?php else: ?>
+                        0
+                    <?php endif; ?>
+                    </td>
+                    <td><?= $escape($category['last_recalculation'] ?? '') ?></td>
+                    <td class="text-end">
+                        <button type="submit" form="facet-rebuild-form" name="entity_id"
+                                value="<?= (int) $category['entity_id'] ?>" class="btn btn-sm btn-outline-primary">
+                            <?= $label('sys.facet_rebuild_branch') ?>
+                        </button>
+                    </td>
+                </tr>
+            <?php endforeach; ?>
+            <?php if ($facetTable['rows'] === []): ?>
+                <tr><td colspan="4" class="text-center text-body-secondary py-4"><?= $label('sys.facet_no_categories') ?></td></tr>
             <?php endif; ?>
-        </tbody>
-    </table>
+            </tbody>
+        </table>
+    </div>
+    <?php if ($facetTable['total'] > 0): ?>
+        <p class="small text-body-secondary mt-2 mb-0"><?= $label('sys.found_count') ?> <?= (int) $facetTable['total'] ?></p>
+    <?php endif; ?>
+    <?php if ($pages > 1): ?>
+        <nav class="mt-3" aria-label="<?= $label('sys.filters_management') ?>">
+            <ul class="pagination pagination-sm justify-content-center mb-0">
+                <?php if ($page > 1): ?>
+                    <li class="page-item"><a class="page-link" href="<?= $escape($pageUrl($page - 1)) ?>">
+                        <?= $label('sys.facet_previous_page') ?>
+                    </a></li>
+                <?php endif; ?>
+                <li class="page-item"><span class="page-link" aria-current="page"><?= (int) $page ?> / <?= (int) $pages ?></span></li>
+                <?php if ($page < $pages): ?>
+                    <li class="page-item"><a class="page-link" href="<?= $escape($pageUrl($page + 1)) ?>">
+                        <?= $label('sys.facet_next_page') ?>
+                    </a></li>
+                <?php endif; ?>
+            </ul>
+        </nav>
+    <?php endif; ?>
     <?php
-    return; // Важно: прекращаем выполнение скрипта здесь
+};
+
+if (empty($is_full_page_load)) {
+    $renderFacetTable();
+    return;
 }
 
-// ==================================================================
-// БЛОК 2: Рендеринг всей страницы (при обычной загрузке)
-// ==================================================================
+$action = '/admin/regenerate_filters';
+$resetUrl = '/admin/filters_panel?' . http_build_query(['language_code' => $facetLanguage], '', '&', PHP_QUERY_RFC3986);
 ?>
 <main>
-    <div class="container-fluid px-4">
-        
-        <h1 class="mt-4"><?= $page_title ?? '' ?></h1>
-        <ol class="breadcrumb mb-4">
-            <li class="breadcrumb-item active"><?= $lang['sys.filters_management'] ?? 'Управление фильтрами' ?></li>
-        </ol>
+    <div class="container-fluid px-4" id="facet-panel">
+        <h1 class="mt-4 mb-3"><?= $escape($page_title ?? '') ?></h1>
 
-        <div class="row">
-            <div class="col-lg-5">
-                <div class="card card-primary card-outline mb-4">
-                    <div class="card-header"><h3 class="card-title"><i class="fas fa-cogs"></i> <?= $lang['sys.recalculation_control'] ?? 'Управление пересчетом' ?></h3></div>
-                    <div class="card-body">
-                        <div class="form-group">
-                            <label for="category-select" class="form-label"><?= $lang['sys.select_root_category'] ?? 'Выберите корневую категорию' ?>:</label>
-                            <select id="category-select" class="form-select">
-                                <option value="0" selected="selected">-- <?= $lang['sys.not_selected'] ?? 'Не выбрано' ?> --</option>
-                                <?php if (!empty($categories)): ?>
-                                    <?php foreach ($categories as $category): ?>
-                                        <?php if (!is_array($category) || empty($category['category_id'])) continue; ?>
-                                        <option value="<?= (int)$category['category_id'] ?>">
-                                            <?= htmlspecialchars((string) ($category['title'] ?? 'Без названия')) ?> (ID: <?= (int)$category['category_id'] ?>)
-                                        </option>
-                                    <?php endforeach; ?>
-                                <?php endif; ?>
-                            </select>
-                        </div>
-                        <div class="mt-3">
-                            <button id="regenerate-btn" class="btn btn-primary"><i class="fas fa-sync-alt"></i> <?= $lang['sys.recalculate_selected'] ?? 'Пересчитать для выбранной' ?></button>
-                            <button id="regenerate-all-btn" class="btn btn-warning ms-2"><i class="fas fa-globe"></i> <?= $lang['sys.recalculate_all_root'] ?? 'Пересчитать для всех' ?></button>
-                        </div>
-                    </div>
-                    <div class="card-footer">
-                        <label for="log-output" class="form-label"><?= $lang['sys.execution_log'] ?? 'Лог выполнения' ?>:</label>
-                        <pre id="log-output" class="bg-dark p-2 text-white rounded" style="min-height: 150px; font-family: 'Courier New', monospace; font-size: 0.9em;"></pre>
-                    </div>
+        <div class="d-flex flex-wrap gap-3 justify-content-between align-items-end mb-3">
+            <form method="get" action="/admin/filters_panel" class="d-flex flex-wrap gap-2 align-items-end">
+                <div>
+                    <label class="form-label" for="facet-language"><?= $label('sys.language') ?></label>
+                    <select class="form-select" id="facet-language" name="language_code">
+                        <?php foreach ($facetLanguages as $code): ?>
+                            <option value="<?= $escape($code) ?>"<?= $code === $facetLanguage ? ' selected' : '' ?>><?= $escape($code) ?></option>
+                        <?php endforeach; ?>
+                    </select>
                 </div>
-            </div>
+                <div>
+                    <label class="form-label" for="facet-search"><?= $label('sys.facet_search') ?></label>
+                    <input type="search" class="form-control" id="facet-search" name="q" maxlength="120" value="<?= $escape($facetSearch) ?>">
+                </div>
+                <button class="btn btn-primary" type="submit"><?= $label('sys.apply_filters') ?></button>
+                <?php if ($facetSearch !== ''): ?>
+                    <a class="btn btn-outline-secondary" href="<?= $escape($resetUrl) ?>"><?= $label('sys.clear') ?></a>
+                <?php endif; ?>
+            </form>
 
-            <div class="col-lg-7">
-                <div class="card card-success card-outline mb-4">
-                    <div class="card-header"><h3 class="card-title"><i class="fas fa-tasks"></i> <?= $lang['sys.existing_filters'] ?? 'Существующие фильтры' ?></h3></div>
-                    <div class="card-body p-0">
-                        <div id="filters-table-container">
-                            <?php // Здесь будет выведен HTML таблицы, который мы сгенерировали бы в БЛОКЕ 1 ?>
-                            <?php $is_full_page_load = false; include __FILE__; $is_full_page_load = true; ?>
-                        </div>
-                    </div>
-                </div>
-            </div>
+            <form action="<?= $escape($action) ?>" method="post" id="facet-rebuild-form">
+                <input type="hidden" name="language_code" value="<?= $escape($facetLanguage) ?>">
+                <input type="hidden" name="csrf" value="<?= $escape(\classes\system\CsrfService::tokenForUrl($action)) ?>">
+                <button class="btn btn-outline-primary" type="submit" name="scope" value="all">
+                    <?= $label('sys.facet_rebuild_language') ?> (<?= $escape($facetLanguage) ?>)
+                </button>
+            </form>
+        </div>
+
+        <div id="facet-operation-status" class="mb-3" role="status" aria-atomic="true"
+             data-running="<?= $label('sys.facet_rebuild_running') ?>"
+             data-result="<?= $label('sys.facet_rebuild_result') ?>"
+             data-failed="<?= $label('sys.facet_rebuild_failed') ?>"
+             data-busy="<?= $label('sys.facet_rebuild_busy') ?>"
+             data-refresh-failed="<?= $label('sys.filters_table_update_failed') ?>"></div>
+
+        <div id="filters-table-container" data-refresh-url="/admin/get_filters_table?<?= $escape(http_build_query([
+            'language_code' => $facetLanguage,
+            'q' => $facetSearch,
+            'page' => $facetTable['page'],
+        ], '', '&', PHP_QUERY_RFC3986)) ?>">
+            <?php $renderFacetTable(); ?>
         </div>
     </div>
 </main>
@@ -105,14 +143,12 @@ if (empty($is_full_page_load)) {
     <div class="modal-dialog modal-lg modal-dialog-scrollable">
         <div class="modal-content">
             <div class="modal-header">
-                <h5 class="modal-title" id="filterDetailModalLabel">
-                    <span><?= htmlspecialchars((string)($lang['sys.filters_management'] ?? 'Детали фильтров')) ?></span>
-                </h5>
-                <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button>
+                <h2 class="modal-title fs-5" id="filterDetailModalLabel"><?= $label('sys.details') ?></h2>
+                <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="<?= $label('sys.close') ?>"></button>
             </div>
-            <div class="modal-body">
-                <p class="text-center">Загрузка...</p>
-            </div>
+            <div class="modal-body" data-loading="<?= $label('sys.loading') ?>"
+                 data-empty="<?= $label('sys.filters_no_generated') ?>"
+                 data-error="<?= $label('sys.server_request_error') ?>"></div>
         </div>
     </div>
 </div>

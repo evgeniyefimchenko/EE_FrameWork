@@ -21,7 +21,8 @@ trait PagesTrait {
         if (!SysClass::getAccessUser($this->logged_in, $this->access)) {
             SysClass::handleRedirect(200, '/show_login_form?return=admin');
         }
-        $currentContentLanguageCode = ee_get_default_content_lang_code((string) ($_GET['language_code'] ?? \classes\system\Session::get('admin_pages_lang')));
+        $requestedLanguage = is_string($_GET['language_code'] ?? null) ? $_GET['language_code'] : '';
+        $currentContentLanguageCode = ee_get_default_content_lang_code($requestedLanguage ?: (string) \classes\system\Session::get('admin_pages_lang'));
         \classes\system\Session::set('admin_pages_lang', $currentContentLanguageCode);
         /* view */
         $this->getStandardViews();
@@ -278,31 +279,45 @@ trait PagesTrait {
         $this->loadModel('m_pages');
         $this->loadModel('m_categories');
         $this->loadModel('m_categories_types', []);
-        $languageCode = ee_get_default_content_lang_code((string) ($contentLanguageCode ?: \classes\system\Session::get('admin_pages_lang')));
-        \classes\system\Session::set('admin_pages_lang', $languageCode);
+        $requestedLanguage = is_string($_GET['language_code'] ?? null) ? $_GET['language_code'] : '';
+        $languageCode = ee_get_default_content_lang_code($contentLanguageCode ?: $requestedLanguage ?: (string) \classes\system\Session::get('admin_pages_lang'));
         $all_types = $this->models['m_categories_types']->getAllTypes(null, true, null, $languageCode);
-        $postData = SysClass::ee_cleanArray($_POST);
+        $tableAjax = $contentLanguageCode === null && SysClass::isAjaxRequestFromSameSite();
+        $input = $tableAjax && $_POST ? $_POST : $_GET;
         $data_table = [
+            'list' => [
+                'history' => true,
+                'method' => 'get',
+                'title' => $this->lang['sys.pages'],
+                'primary_filters' => ['title', 'category_id', 'status'],
+                'query' => ['language_code' => $languageCode],
+                'action' => '/admin/pages',
+            ],
             'columns' => [
                 [
                     'field' => 'page_id',
                     'title' => 'ID',
-                    'sorted' => false,
+                    'sorted' => 'ASC',
+                    'sort_field' => 'e.page_id',
+                    'default_sort' => true,
                     'filterable' => false,
                     'width' => 5,
                     'align' => 'center'
                 ], [
                     'field' => 'title',
+                    'sort_field' => 'e.title',
                     'title' => $this->lang['sys.name'],
                     'sorted' => 'ASC',
                     'filterable' => true
                 ], [
                     'field' => 'category_id',
+                    'sort_field' => 'c.title',
                     'title' => $this->lang['sys.category'],
                     'sorted' => 'ASC',
                     'filterable' => true
                 ], [
                     'field' => 'type_id',
+                    'sort_field' => 't.name',
                     'title' => $this->lang['sys.type'],
                     'sorted' => 'ASC',
                     'filterable' => true
@@ -313,16 +328,19 @@ trait PagesTrait {
                     'filterable' => false
                 ], [
                     'field' => 'status',
+                    'sort_field' => 'e.status',
                     'title' => $this->lang['sys.status'],
                     'sorted' => 'ASC',
                     'filterable' => true
                 ], [
                     'field' => 'created_at',
+                    'sort_field' => 'e.created_at',
                     'title' => $this->lang['sys.date_create'],
                     'sorted' => 'ASC',
                     'filterable' => true
                 ], [
                     'field' => 'updated_at',
+                    'sort_field' => 'e.updated_at',
                     'title' => $this->lang['sys.date_update'],
                     'sorted' => 'ASC',
                     'filterable' => true
@@ -335,6 +353,7 @@ trait PagesTrait {
                     'raw' => true
                 ], [
                     'field' => 'language_code',
+                    'sort_field' => 'e.language_code',
                     'title' => $this->lang['sys.language'],
                     'sorted' => 'ASC',
                     'filterable' => false,
@@ -356,12 +375,12 @@ trait PagesTrait {
                 ],
             ]
         ];
+        $filter_types = [];
         foreach ($all_types as $item) {
             $filter_types[] = ['value' => $item['type_id'], 'label' => $item['name']];
         }
         $filter_categories = [
             ['value' => '', 'label' => $this->lang['sys.any'] ?? 'Any'],
-            ['value' => 0, 'label' => $this->lang['sys.without_category'] ?? 'Без категории'],
         ];
         foreach ((array) $this->models['m_categories']->getAllCategories(false, ['category_id', 'title'], $languageCode) as $categoryItem) {
             $filter_categories[] = [
@@ -377,12 +396,14 @@ trait PagesTrait {
             'title' => [
                 'type' => 'text',
                 'id' => "title",
+                'sql_field' => 'e.title',
                 'value' => '',
                 'label' => $this->lang['sys.name']
             ],
             'category_id' => [
                 'type' => 'select',
                 'id' => "category_id",
+                'sql_field' => 'e.category_id',
                 'value' => [],
                 'label' => 'Категория страницы',
                 'options' => $filter_categories,
@@ -392,6 +413,7 @@ trait PagesTrait {
             'type_id' => [
                 'type' => 'select',
                 'id' => "type_id",
+                'sql_field' => 'c.type_id',
                 'value' => [],
                 'label' => $this->lang['sys.type'],
                 'options' => $filter_types,
@@ -402,6 +424,7 @@ trait PagesTrait {
             'status' => [
                 'type' => 'select',
                 'id' => "status",
+                'sql_field' => 'e.status',
                 'value' => [],
                 'label' => $this->lang['sys.status'],
                 'options' => $statuses,
@@ -411,6 +434,7 @@ trait PagesTrait {
             'search_enabled' => [
                 'type' => 'select',
                 'id' => 'search_enabled',
+                'sql_field' => 'e.search_enabled',
                 'value' => '',
                 'label' => $this->lang['sys.search.title'] ?? 'Поиск',
                 'options' => [
@@ -422,23 +446,22 @@ trait PagesTrait {
             'created_at' => [
                 'type' => 'date',
                 'id' => "created_at",
+                'sql_field' => 'e.created_at',
                 'value' => '',
                 'label' => $this->lang['sys.date_create']
             ],
             'updated_at' => [
                 'type' => 'date',
                 'id' => "updated_at",
+                'sql_field' => 'e.updated_at',
                 'value' => '',
                 'label' => $this->lang['sys.date_update']
             ],
         ];
-        $selected_sorting = [];
-        if ($postData && SysClass::isAjaxRequestFromSameSite()) { // AJAX
-            list($params, $filters, $selected_sorting) = Plugins::ee_showTablePrepareParams($postData, $data_table['columns']);
-            $arrPages = $this->models['m_pages']->getPagesData($params['order'], $params['where'], $params['start'], $params['limit'], $languageCode);
-        } else {
-            $arrPages = $this->models['m_pages']->getPagesData(false, false, false, 25, $languageCode);
-        }
+        [$listParams, $filters, $selectedSorting] = Plugins::ee_showTablePrepareParams($input, $data_table['columns'], $filters, 'pages_table');
+        $arrPages = $this->models['m_pages']->getAdminPagesList(
+            $listParams['order'], $listParams['where'], $listParams['page'], $listParams['limit'], $languageCode
+        );
         $pageIds = array_values(array_filter(array_map(static fn(array $item): int => (int) ($item['page_id'] ?? 0), $arrPages['data'])));
         $translationsByPageId = EntityTranslationService::getTranslationsByEntityIds('page', $pageIds);
         $availableLanguageCodes = ee_get_content_lang_codes();
@@ -448,7 +471,7 @@ trait PagesTrait {
                 'title' => $item['title'],
                 'category_id' => $item['category_title'] ? $item['category_title'] : 'Без категории',
                 'type_id' => $item['type_name'],
-                'parent_page_id' => $this->models['m_pages']->getPageTitleById($item['parent_page_id'], $languageCode) ?? $this->lang['sys.no'],
+                'parent_page_id' => $item['parent_title'] ?? $this->lang['sys.no'],
                 'status' => $statuses_text[$item['status']],
                 'search_state' => $this->renderPageSearchStateCell($item),
                 'language_code' => strtoupper((string) ($item['language_code'] ?? $languageCode)),
@@ -474,12 +497,13 @@ trait PagesTrait {
             ];
         }
         $data_table['total_rows'] = $arrPages['total_count'];
-        if ($postData) {
-            echo Plugins::ee_show_table('pages_table', $data_table, 'getPagesDataTable', $filters, $postData["page"], $postData["rows_per_page"], $selected_sorting);
+        $callback = 'getPagesDataTable?' . http_build_query(['language_code' => $languageCode]);
+        $table = Plugins::ee_show_table('pages_table', $data_table, $callback, $filters, $arrPages['page'], $listParams['limit'], $selectedSorting);
+        if ($tableAjax) {
+            echo $table;
             die;
-        } else {
-            return Plugins::ee_show_table('pages_table', $data_table, 'getPagesDataTable', $filters);
         }
+        return $table;
     }
 
     private function preparePageTranslationDraft(int $sourcePageId, string $targetLanguageCode): array {

@@ -42,17 +42,31 @@ class Plugins {
             $add_class = 'table-striped';
         }
         $columns = is_array($dataTable['columns'] ?? null) ? $dataTable['columns'] : [];
-        $html = '<div class="mb-3" data-tableID="' . $idTable . '" id="' . $idTable . '_content_tables">';
-        $html .= '<input type="hidden" id="' . $idTable . '_callback_function" value="' . $callbackFunction . '">';
-        $html .= self::generateFilterSection($idTable, $dataTable, $filters);
-        $html .= '<div class="table-responsive">';
+        $list = $dataTable['list'] ?? [];
+        $page = max(1, (int) $page);
+        $currentRowsPerPage = max(1, (int) $currentRowsPerPage);
+        $filters = self::normalizeTableFilters($idTable, $columns, $filters);
+        $selected_sorting = (array) $selected_sorting ?: self::getDefaultTableSorting($columns);
+        $lang = Lang::init((string) (Session::get('lang') ?: ENV_DEF_LANG));
+        $tableTitle = htmlspecialchars((string) ($list['title'] ?? $lang['sys.table_results'] ?? 'Results'), ENT_QUOTES, 'UTF-8');
+        $callbackUrl = '/admin/' . ltrim(html_entity_decode((string) $callbackFunction, ENT_QUOTES, 'UTF-8'), '/');
+        $html = '<div class="mb-3" data-table-id="' . $idTable . '" id="' . $idTable . '_content_tables"'
+            . (empty($list['history']) ? '' : ' data-table-history="true"')
+            . ' data-table-method="' . (($list['method'] ?? '') === 'get' ? 'get' : 'post') . '"'
+            . ' data-table-url="' . htmlspecialchars($callbackUrl, ENT_QUOTES, 'UTF-8') . '">';
+        $html .= '<input type="hidden" id="' . $idTable . '_callback_function" value="' . htmlspecialchars(substr($callbackUrl, 7), ENT_QUOTES, 'UTF-8') . '">';
+        $html .= self::generateFilterSection($idTable, $filters, $list, $page, $currentRowsPerPage, $selected_sorting, $lang);
+        $html .= '<div data-table-status role="status" data-loading="' . htmlspecialchars((string) ($lang['sys.loading'] ?? 'Loading'), ENT_QUOTES, 'UTF-8')
+            . '" data-error="' . htmlspecialchars((string) ($lang['sys.table_load_error'] ?? 'Could not load the table. Try again.'), ENT_QUOTES, 'UTF-8') . '"></div>';
+        $html .= '<div data-table-results><div class="table-responsive" role="region" tabindex="0" aria-labelledby="' . $idTable . '_caption">';
         $html .= '<table id="' . $idTable . '" class="table table-sm align-middle ' . $add_class . '">';
+        $html .= '<caption id="' . $idTable . '_caption" class="visually-hidden">' . $tableTitle . '</caption>';
         $html .= self::generateTableHeader($idTable, $columns, $selected_sorting);
         $html .= self::generateTableBody($dataTable, $idTable);
         $html .= '</table>';  // закрыть таблицу
         $html .= '</div>';
-        $html .= self::generatePagination($idTable, (int) $page, $dataTable, (int) $currentRowsPerPage, (int) $max_buttons);
-        $html .= self::generateRowsPerPageSection($idTable, $dataTable, $currentRowsPerPage);
+        $html .= self::generatePagination($idTable, $page, $dataTable, $currentRowsPerPage, (int) $max_buttons);
+        $html .= self::generateRowsPerPageSection($idTable, $dataTable, $currentRowsPerPage, $page) . '</div>';
         if (!SysClass::isAjaxRequestFromSameSite()) { // Не подгружаем если AJAX запрос
             $html .= '<script src="' . ENV_URL_SITE . '/assets/js/plugins/ee_show_table.js" type="text/javascript"></script>';
         }
@@ -67,36 +81,69 @@ class Plugins {
      *                           его идентификаторе, значении и других атрибутах.
      * @return string Возвращает HTML-код раздела фильтрации.
      */
-    private static function generateFilterSection($idTable, $dataTable, $filters) {
-        $langCode = (string) (Session::get('lang') ?: ENV_DEF_LANG);
-        $globalLang = Lang::init($langCode);
+    private static function generateFilterSection(string $idTable, array $filters, array $list, int $page, int $pageSize, array $sorting, array $globalLang): string {
         $applyFiltersLabel = (string) ($globalLang['sys.apply_filters'] ?? 'Применить фильтры');
-        $html = '';
-        $html .= '<button class="btn btn-primary mb-2" type="button" data-table="' . $idTable . '" data-bs-toggle="collapse" data-bs-target="#' . $idTable . '_filtersCollapse"'
-                . 'aria-expanded="false" id="' . $idTable . '_button_filtersCollapse" aria-controls="' . $idTable . '_filtersCollapse"><i class="fa-solid fa-filter"'
-                . 'data-bs-toggle="tooltip" data-bs-placement="top" id="' . $idTable . '_icon_filtersCollapse" title="' . $globalLang['sys.filtres'] . '"></i></button>';
-        // Начало блока collapse
-        $html .= '<div class="collapse" id="' . $idTable . '_filtersCollapse">';
-        $html .= '<div class="card card-body">';
-        $filters = self::normalizeTableFilters($idTable, is_array($dataTable['columns'] ?? null) ? $dataTable['columns'] : [], $filters);
-        $count_filters = count($filters);
-        $html .= '<form class="mb-3 ' . (!$count_filters ? 'd-none' : '') . '" id="' . $idTable . '_filters">';
-        $html .= '<input type="hidden" name="' . $idTable . '_table_name" value="' . $idTable . '">';
-        $html .= '<input type="hidden" name="' . $idTable . '_old_filters" value="' . htmlspecialchars(json_encode($filters), ENT_QUOTES, 'UTF-8') . '">';
-        $html .= '<div class="row justify-content-center">';
-        foreach ($filters as $key => $filter) {
-            if (!is_array($filter)) {
-                continue;
+        $html = '<form class="mb-3 ' . ($filters === [] ? 'd-none' : '') . '" id="' . $idTable . '_filters"';
+        if (($list['method'] ?? '') === 'get') {
+            $html .= ' method="get" action="' . htmlspecialchars((string) ($list['action'] ?? ''), ENT_QUOTES, 'UTF-8') . '">';
+            foreach (($list['query'] ?? []) as $name => $value) {
+                $html .= self::tableHiddenInput((string) $name, (string) $value);
             }
-            $html .= '<div class="col-6 col-sm-3 text-center">';
-            $filterId = $filter['id'] ?? $idTable . '_filter_' . $key;
+        } else {
+            $html .= ' method="post">' . self::tableHiddenInput($idTable . '_table_name', $idTable)
+                . self::tableHiddenInput($idTable . '_old_filters', (string) json_encode($filters));
+        }
+        $html .= self::tableHiddenInput('page', (string) $page) . self::tableHiddenInput('rows_per_page', (string) $pageSize);
+        foreach ($sorting as $field => $direction) {
+            $html .= self::tableHiddenInput('sort_' . $field, $direction);
+        }
+        if ($filters === []) {
+            return $html . '</form>';
+        }
+        $primary = array_intersect_key($filters, array_flip($list['primary_filters'] ?? []));
+        $additional = array_diff_key($filters, $primary);
+        $html .= '<div class="row gx-2 align-items-end">' . self::renderTableFilterFields($primary) . '</div>';
+        $html .= '<div class="d-flex flex-wrap gap-2">';
+        if ($additional !== []) {
+            $label = $primary === [] ? ($globalLang['sys.filtres'] ?? 'Filters') : ($globalLang['sys.table_more_filters'] ?? 'More filters');
+            $html .= '<button class="btn btn-outline-secondary" type="button" data-bs-toggle="collapse" data-bs-target="#' . $idTable . '_filtersCollapse"'
+                . ' aria-expanded="false" id="' . $idTable . '_button_filtersCollapse" aria-controls="' . $idTable . '_filtersCollapse">'
+                . htmlspecialchars((string) $label, ENT_QUOTES, 'UTF-8') . '</button>';
+        }
+        $html .= '<button type="submit" class="btn btn-primary">' . htmlspecialchars($applyFiltersLabel, ENT_QUOTES, 'UTF-8') . '</button>'
+            . '<button type="reset" id="' . $idTable . '_filters_reset" class="btn btn-outline-secondary">'
+            . htmlspecialchars((string) ($globalLang['sys.clear'] ?? 'Reset'), ENT_QUOTES, 'UTF-8') . '</button></div>';
+        if ($additional !== []) {
+            $html .= '<div class="collapse mt-2" id="' . $idTable . '_filtersCollapse"><div class="row gx-2">'
+                . self::renderTableFilterFields($additional) . '</div></div>';
+        }
+        $html .= '</form>';
+        if (!empty($list['history'])) {
+            $html .= self::renderTableFilterSummary($filters, (string) ($globalLang['sys.table_remove_filter'] ?? 'Remove filter'));
+        }
+        return $html;
+    }
+
+    private static function tableHiddenInput(string $name, string $value): string {
+        return '<input type="hidden" name="' . htmlspecialchars($name, ENT_QUOTES, 'UTF-8')
+            . '" value="' . htmlspecialchars($value, ENT_QUOTES, 'UTF-8') . '">';
+    }
+
+    private static function renderTableFilterFields(array $filters): string {
+        $html = '';
+        foreach ($filters as $key => $filter) {
+            $html .= '<div class="col-12 col-sm-6 col-lg-3">';
+            $filterId = htmlspecialchars($filter['id'], ENT_QUOTES, 'UTF-8');
             $filterValue = $filter['value'] ?? "";
             $filterLabel = !empty($filter['label']) ? $filter['label'] : 'Unknown';
             $filterType = (string) ($filter['type'] ?? 'text');
             $filterOptions = is_array($filter['options'] ?? null) ? $filter['options'] : [];
             $filterValueList = self::normalizeFilterValues($filterValue);
             $filterHelpText = trim((string) ($filter['help_text'] ?? ''));
-            $html .= '<label for="' . $filterId . '">' . htmlspecialchars((string) $filterLabel, ENT_QUOTES, 'UTF-8') . '</label>';
+            $fieldLabel = htmlspecialchars((string) $filterLabel, ENT_QUOTES, 'UTF-8');
+            $html .= $filterType === 'checkbox'
+                ? '<fieldset><legend class="fs-6">' . $fieldLabel . '</legend>'
+                : '<label class="form-label" for="' . $filterId . '">' . $fieldLabel . '</label>';
             switch ($filterType) {
                 case 'text':
                     $html .= '<input type="text" class="form-control mb-2" name="' . $filterId . '" id="' . $filterId . '" value="' . htmlspecialchars((string) $filterValue, ENT_QUOTES, 'UTF-8') . '">';
@@ -107,11 +154,13 @@ class Plugins {
                             continue;
                         }
                         $checked = in_array((string) ($option['value'] ?? ''), $filterValueList, true) ? ' checked' : '';
+                        $optionId = $filterId . '_' . htmlspecialchars((string) ($option['id'] ?? ''), ENT_QUOTES, 'UTF-8');
                         $html .= '<div class="form-check mb-2">';
-                        $html .= '<input class="form-check-input" type="checkbox" value="' . htmlspecialchars((string) ($option['value'] ?? ''), ENT_QUOTES, 'UTF-8') . '" name="' . $filterId . '_' . ($option['id'] ?? '') . '" id="' . $filterId . '_' . ($option['id'] ?? '') . '"' . $checked . '>';
-                        $html .= '<label class="form-check-label" for="' . ($option['id'] ?? '') . '">' . htmlspecialchars((string) ($option['label'] ?? ''), ENT_QUOTES, 'UTF-8') . '</label>';
+                        $html .= '<input class="form-check-input" type="checkbox" value="' . htmlspecialchars((string) ($option['value'] ?? ''), ENT_QUOTES, 'UTF-8') . '" name="' . $optionId . '" id="' . $optionId . '"' . $checked . '>';
+                        $html .= '<label class="form-check-label" for="' . $optionId . '">' . htmlspecialchars((string) ($option['label'] ?? ''), ENT_QUOTES, 'UTF-8') . '</label>';
                         $html .= '</div>';
                     }
+                    $html .= '</fieldset>';
                     break;
                 case 'select':
                     $isMultiple = !empty($filter['multiple']);
@@ -140,21 +189,31 @@ class Plugins {
             }
             $html .= '</div>';
         }
-        $html .= '</div><div class="w-100 text-center"><button type="submit" class="btn btn-primary" form="' . $idTable . '_filters">' . htmlspecialchars($applyFiltersLabel, ENT_QUOTES, 'UTF-8') . '</button>
-		<button type="reset" id="' . $idTable . '_filters_reset" class="btn btn-secondary" form="' . $idTable . '_filters">' . htmlspecialchars((string) ($globalLang['sys.clear'] ?? 'Сбросить'), ENT_QUOTES, 'UTF-8') . '</button></div>';
-        // Закрываем форму и блок collapse
-        $html .= '</form>';
-        $html .= '</div></div>'; // Закрываем .card-body и .collapse
         return $html;
+    }
+
+    private static function renderTableFilterSummary(array $filters, string $removeLabel): string {
+        $html = '<div data-table-filter-summary class="d-flex flex-wrap gap-2 mb-2">';
+        foreach ($filters as $filter) {
+            $values = self::sanitizeSelectFilterValues($filter);
+            $options = array_column((array) ($filter['options'] ?? []), 'label', 'value');
+            foreach ($values as $value) {
+                $label = $filter['label'] . ': ' . ($options[$value] ?? $value);
+                $name = $filter['id'] . (!empty($filter['multiple']) ? '[]' : '');
+                $html .= '<button type="button" class="btn btn-sm btn-outline-secondary" data-remove-filter="'
+                    . htmlspecialchars($name, ENT_QUOTES, 'UTF-8') . '" data-filter-value="' . htmlspecialchars($value, ENT_QUOTES, 'UTF-8')
+                    . '" aria-label="' . htmlspecialchars($removeLabel . ': ' . $label, ENT_QUOTES, 'UTF-8') . '">'
+                    . htmlspecialchars($label, ENT_QUOTES, 'UTF-8') . ' <span aria-hidden="true">&times;</span></button>';
+            }
+        }
+        return $html . '</div>';
     }
 
     private static function normalizeFilterValues($value): array {
         if (is_array($value)) {
-            return array_values(array_map(static function ($item): string {
-                return (string) $item;
-            }, $value));
+            return array_values(array_map('strval', array_filter($value, 'is_scalar')));
         }
-        if ($value === null || $value === '') {
+        if (!is_scalar($value) || $value === '') {
             return [];
         }
         return [(string) $value];
@@ -277,37 +336,35 @@ class Plugins {
      * @param array $columns Массив колонок.
      * @return string Возвращает HTML-код заголовка таблицы.
      */
+    // @ee-align 257 | @ee-flow 11>3>8 | @ee-intent keep visible table controls aligned with the actual result
     private static function generateTableHeader($idTable, $columns, $selected_sorting = []) {
-        if (!is_array($selected_sorting))
-            $selected_sorting = [];
-        $html = '<thead>';
+        $activeField = array_key_first($selected_sorting);
+        $html = '<thead><tr>';
         if (!$columns) {
-            $html .= '<th>';
+            $html .= '<th scope="col">';
             $html .= Lang::get('sys.no_data');
             $html .= '</th>';
         }
         foreach ($columns as $column) {
-            $sortedIndicator = '';
-            $current_sorting = null;
-            // Если для данного столбца установлена сортировка в $selected_sorting, используем ее
-            if ($selected_sorting && isset($selected_sorting[$column['field']])) {
-                $current_sorting = $selected_sorting[$column['field']];
-            } elseif (!$selected_sorting && isset($column['sorted'])) {
-                $current_sorting = $column['sorted'];
-            }
-            if ($current_sorting) {
-                $current_sorting = $current_sorting == 'ASC' ? 'ASC' : 'DESC';
-                $sortedIcon = $current_sorting == 'ASC' ? '<i class="fas fa-sort-up"></i>' : '<i class="fas fa-sort-down"></i>';
-                $sortedIndicator = '<a href="#" data-current-sort="' . $current_sorting . '" id="' . $idTable . '_column_' . $column['field'] . '_' . $current_sorting . '">' . $sortedIcon . '</a>';
-            }
-            // Проверяем, установлено ли значение ширины для этой колонки
+            $field = (string) ($column['field'] ?? '');
+            $sortable = $field !== '' && !empty($column['sorted']);
+            $currentSort = $sortable && $activeField === $field ? $selected_sorting[$field] : null;
             $widthStyle = isset($column['width']) ? ' style="width:' . (int) $column['width'] . '%;"' : ' style="width:auto;"';
-            $add_class = isset($column['align']) ? 'text-' . $column['align'] : '';
-            $html .= '<th' . $widthStyle . ' class="' . $add_class . '">';
-            $html .= htmlspecialchars((string) ($column['title'] ?? ''), ENT_QUOTES, 'UTF-8') . $sortedIndicator;
+            $alignment = htmlspecialchars((string) ($column['align'] ?? 'start'), ENT_QUOTES, 'UTF-8');
+            $html .= '<th scope="col"' . $widthStyle . ' class="text-' . $alignment . '"'
+                . ($currentSort === null ? '' : ' aria-sort="' . ($currentSort === 'ASC' ? 'ascending' : 'descending') . '"') . '>';
+            $label = htmlspecialchars((string) ($column['title'] ?? ''), ENT_QUOTES, 'UTF-8');
+            if ($sortable) {
+                $icon = match ($currentSort) { 'ASC' => 'fa-sort-up', 'DESC' => 'fa-sort-down', default => 'fa-sort' };
+                $html .= '<button class="btn btn-sm btn-link link-body-emphasis text-decoration-none text-' . $alignment . ' w-100" type="button" data-sort-field="'
+                    . htmlspecialchars($field, ENT_QUOTES, 'UTF-8') . '"' . ($currentSort === null ? '' : ' data-current-sort="' . ($currentSort === 'ASC' ? 'ASC' : 'DESC') . '"')
+                    . '>' . $label . ' <i class="fas ' . $icon . '" aria-hidden="true"></i></button>';
+            } else {
+                $html .= $label;
+            }
             $html .= '</th>';
         }
-        $html .= '</thead>';
+        $html .= '</tr></thead>';
         return $html;
     }
 
@@ -421,7 +478,7 @@ class Plugins {
             // Кнопки для номеров страниц
             for ($i = $start_page; $i <= $end_page; $i++) {
                 $active = ($i == $page) ? ' active' : '';
-                $html .= '<li class="page-item' . $active . '"><a class="page-link" href="#" data-page="' . $i . '">' . $i . '</a></li>';
+                $html .= '<li class="page-item' . $active . '"><a class="page-link" href="#" data-page="' . $i . '"' . ($active === '' ? '' : ' aria-current="page"') . '>' . $i . '</a></li>';
             }
             // Кнопки для перехода на следующую страницу и последнюю
             if ($page < $total_pages) {
@@ -441,7 +498,7 @@ class Plugins {
      * @param int $currentRowsPerPage Текущее количество строк на странице.
      * @return string Возвращает HTML-код раздела для выбора количества строк.
      */
-    private static function generateRowsPerPageSection($idTable, $dataTable, $currentRowsPerPage) {
+    private static function generateRowsPerPageSection($idTable, $dataTable, $currentRowsPerPage, int $page) {
         $langCode = Session::get('lang');
         $globalLang = Lang::init($langCode);
         $rowsPerPageLabel = (string) ($globalLang['sys.rows_per_page'] ?? 'Rows per page');
@@ -458,11 +515,12 @@ class Plugins {
             $selected = ($value == $currentRowsPerPage) ? ' selected="selected"' : '';
             $html .= '<option value="' . $value . '"' . $selected . '>' . $value . '</option>';
         }
-        if (!$dataTable['total_rows'])
-            $dataTable['total_rows'] = 0;
+        $totalRows = max(0, (int) ($dataTable['total_rows'] ?? 0));
+        $firstRow = $count_row ? ($page - 1) * $currentRowsPerPage + 1 : 0;
+        $range = $count_row ? $firstRow . '-' . ($firstRow + $count_row - 1) : '0';
         $html .= '</select>';
-        $html .= '<div class="pagination-info float-end">';
-        $html .= htmlspecialchars($pageRecordsLabel, ENT_QUOTES, 'UTF-8') . ': <span class="current-page-count">' . $count_row . '</span> ' . htmlspecialchars($ofLabel, ENT_QUOTES, 'UTF-8') . ' <span class="total-count">' . $dataTable['total_rows'] . '</span>';
+        $html .= '<div class="pagination-info float-end" role="status">';
+        $html .= htmlspecialchars($pageRecordsLabel, ENT_QUOTES, 'UTF-8') . ': <span class="current-page-count">' . $range . '</span> ' . htmlspecialchars($ofLabel, ENT_QUOTES, 'UTF-8') . ' <span class="total-count">' . $totalRows . '</span>';
         $html .= '</div>';
         $html .= '</div>';
 
@@ -494,7 +552,7 @@ class Plugins {
         $filter_prefix = $table_name . "_filter_";
         foreach ($data as $key => $value) {
             if (strpos($key, $filter_prefix) === 0) {
-                $filter_key = str_replace($filter_prefix, "", $key);
+                $filter_key = substr($key, strlen($filter_prefix));
                 $filters[$filter_key] = $value;
             }
         }
@@ -532,15 +590,13 @@ class Plugins {
                 if ($filter['type'] == 'checkbox') {
                     $res_checkbox = [];
                     foreach ($prefixedExtractedFilters as $checkbox_key => $checkbox_value) {
-                        if (stripos($checkbox_key, $filter['id']) !== false) {
+                        if (str_starts_with($checkbox_key, $filter['id'] . '_') && is_scalar($checkbox_value)) {
                             $res_checkbox[] = $checkbox_value;
                         }
                     }
                     $old_filters[$key]['value'] = $res_checkbox;
                 } else { // type select text or date
-                    if (isset($prefixedExtractedFilters[$filter['id']])) {
-                        $old_filters[$key]['value'] = $prefixedExtractedFilters[$filter['id']];
-                    }
+                    $old_filters[$key]['value'] = $prefixedExtractedFilters[$filter['id']] ?? '';
                 }
             }
             $filters = $old_filters;
@@ -558,7 +614,7 @@ class Plugins {
         $outputArrayWithoutDisabled = [];
         foreach ($inputArray as $key => $value) {
             if (strpos($key, 'sort_') === 0) {
-                $newKey = str_replace('sort_', '', $key);  // убираем префикс "sort_"
+                $newKey = substr($key, 5);
                 if (strpos($newKey, '_disabled') !== false) {
                     $newKey = str_replace('_disabled', '', $newKey);  // убираем префикс "_disabled"
                     $outputArrayWithDisabled[$newKey] = $value;
@@ -591,88 +647,99 @@ class Plugins {
      * - start: начальная позиция для LIMIT
      * - limit: максимальное количество записей для LIMIT
      */
-    public static function ee_showTablePrepareParams($post_data, $columns) {
-        list($table_name, $extract_filters) = Plugins::ee_show_table_extractFilters($post_data); // $extract_filters извлекаем без префиксов что бы подставлять в запрос к БД
-        $old_filters = isset($post_data[$table_name . '_old_filters']) ? json_decode(html_entity_decode($post_data[$table_name . '_old_filters'], ENT_QUOTES, 'UTF-8'), true) : null;
-        $filter = Plugins::ee_show_table_buildFilters($extract_filters, $columns, $table_name, $old_filters);
-        list($out_sort, $sort) = Plugins::ee_show_table_transformSortingKeys($post_data);
-        $limit = ['page' => $post_data["page"], 'rows_per_page' => $post_data["rows_per_page"]];
-        // Преобразование limit
-        $page = $limit['page'] ?? 1;
-        $rows_per_page = $limit['rows_per_page'] ?? 25;
-        $start = ((int) $page - 1) * (int) $rows_per_page;
-        $start = $start < 0 ? 0 : $start;
+    public static function ee_showTablePrepareParams($post_data, $columns, ?array $serverFilters = null, ?string $tableId = null) {
+        [$tableName, $submittedFilters] = self::ee_show_table_extractFilters($tableId === null ? $post_data :
+            [$tableId . '_table_name' => $tableId] + $post_data);
+        $tableName = (string) $tableName;
+        $legacy = $post_data[$tableName . '_old_filters'] ?? null;
+        $definitions = $serverFilters ?? (is_string($legacy) ? json_decode($legacy, true) : null);
+        if ($serverFilters === null && $definitions === null && is_string($legacy)) {
+            $definitions = json_decode(html_entity_decode($legacy, ENT_QUOTES, 'UTF-8'), true);
+        }
+        $filter = self::ee_show_table_buildFilters(is_array($submittedFilters) ? $submittedFilters : [], $columns, $tableName, $definitions);
+        [, $requestedSort] = self::ee_show_table_transformSortingKeys($post_data);
+        $page = filter_var($post_data['page'] ?? null, FILTER_VALIDATE_INT, ['options' => ['min_range' => 1]]) ?: 1;
+        $rowsPerPage = filter_var($post_data['rows_per_page'] ?? null, FILTER_VALIDATE_INT);
+        $rowsPerPage = in_array($rowsPerPage, [10, 25, 50, 100], true) ? $rowsPerPage : 25;
+        $page = min($page, intdiv(PHP_INT_MAX, $rowsPerPage));
         $allowedSortFields = [];
-        $allowedFilterFields = [];
+        $filterableColumns = self::getFilterableColumnsMap($columns);
         foreach ((array) $columns as $column) {
             $field = trim((string) ($column['field'] ?? ''));
-            if ($field !== '') {
-                $allowedSortFields[$field] = true;
-                $allowedFilterFields[$field] = true;
-            }
-            $filterField = trim((string) ($column['filter_field'] ?? ''));
-            if ($filterField !== '') {
-                $allowedFilterFields[$filterField] = true;
+            if ($field !== '' && !empty($column['sorted'])) {
+                $allowedSortFields[$field] = $column['sort_field'] ?? $field;
             }
         }
-        // Преобразование filter
         $whereConditions = [];
         foreach ($filter as $key => $filterItem) {
-            $identifier = self::quoteSqlIdentifier((string) $key, $allowedFilterFields);
-            if ($identifier === null) {
-                continue;
-            }
-            if ($filterItem['type'] === 'text' && !empty($filterItem['value']) && $filterItem['value']) { // Отсекаем пустые значения
-                $whereConditions[] = $identifier . ' LIKE ' . self::escapeSqlLikeContains((string) $filterItem['value']) . " ESCAPE '\\\\'";
-            } elseif ($filterItem['type'] === 'select' && !empty($filterItem['value'])) {
-                $values = self::sanitizeSelectFilterValues($filterItem);
-                $filter[$key]['value'] = !empty($filterItem['multiple'])
-                    ? $values
-                    : ((isset($values[0])) ? $values[0] : '');
-                if (!empty($values)) {
-                    if (!empty($filterItem['multiple'])) {
-                        $whereConditions[] = $identifier . ' IN (' . implode(',', array_map([self::class, 'escapeSqlLiteral'], $values)) . ')';
-                    } else {
-                        $whereConditions[] = $identifier . ' = ' . self::escapeSqlLiteral((string) reset($values));
-                    }
-                }
-            } elseif ($filterItem['type'] === 'date' && !empty($filterItem['value'])) {
-                if (preg_match('/\d{2}:\d{2}(:\d{2})?/', $filterItem['value'])) {
-                    // Содержит время
-                    $whereConditions[] = $identifier . ' = ' . self::escapeSqlLiteral((string) $filterItem['value']);
-                } else {
-                    // Не содержит время, используем условие для целых суток
-                    $dateStart = $filterItem['value'] . " 00:00:00";
-                    $dateEnd = $filterItem['value'] . " 23:59:59";
-                    $whereConditions[] = $identifier . ' >= ' . self::escapeSqlLiteral($dateStart) . ' AND ' . $identifier . ' <= ' . self::escapeSqlLiteral($dateEnd);
+            $column = $filterableColumns[$key];
+            $field = ($serverFilters === null ? null : ($filterItem['sql_field'] ?? null)) ?? $column['filter_sql_field'] ?? $key;
+            $identifier = self::quoteSqlIdentifier((string) $field);
+            if ($identifier !== null) {
+                $condition = self::tableFilterCondition($identifier, $filter[$key], $serverFilters !== null);
+                if ($condition !== '') {
+                    $whereConditions[] = $condition;
                 }
             }
         }
-        $whereString = !empty($whereConditions) ? implode(" AND ", $whereConditions) : '';
-        if ($sort === []) {
-            $sort = self::getDefaultTableSorting($columns);
-        }
-        // Преобразование sort
-        $orderString = '';
-        foreach ($sort as $key => $direction) {
-            $identifier = self::quoteSqlIdentifier((string) $key, $allowedSortFields);
-            if ($identifier === null) {
-                continue;
+        $sort = [];
+        $orders = [];
+        foreach (array_intersect_key($requestedSort, $allowedSortFields) ?: self::getDefaultTableSorting($columns) as $key => $direction) {
+            $identifier = self::quoteSqlIdentifier((string) $allowedSortFields[$key]);
+            if ($identifier !== null) {
+                $sort[$key] = is_string($direction) && strtoupper($direction) === 'DESC' ? 'DESC' : 'ASC';
+                $orders[] = $identifier . ' ' . $sort[$key];
             }
-            $direction = strtoupper(trim((string) $direction)) === 'DESC' ? 'DESC' : 'ASC';
-            $orderString .= $identifier . ' ' . $direction . ', ';
         }
-        $orderString = rtrim($orderString, ", ");
         return [
             [
-                'where' => $whereString,
-                'order' => $orderString,
-                'start' => $start,
-                'limit' => $rows_per_page
+                'where' => implode(' AND ', $whereConditions),
+                'order' => implode(', ', $orders),
+                'start' => ($page - 1) * $rowsPerPage,
+                'limit' => $rowsPerPage,
+                'page' => $page,
             ],
             $filter,
-            $out_sort
+            $sort,
         ];
+    }
+
+    private static function tableFilterCondition(string $identifier, array &$filter, bool $serverOwned): string {
+        if (in_array($filter['type'], ['select', 'checkbox'], true)) {
+            $values = self::sanitizeSelectFilterValues($filter);
+            $multiple = $filter['type'] === 'checkbox' || !empty($filter['multiple']);
+            if ($serverOwned && isset($filter['options'])) {
+                $values = array_values(array_intersect($values, array_map('strval', array_column($filter['options'], 'value'))));
+            }
+            $filter['value'] = $multiple ? $values : ($values[0] ?? '');
+            if ($values === []) {
+                return '';
+            }
+            if ($multiple) {
+                return $identifier . ' IN (' . implode(',', array_map([self::class, 'escapeSqlLiteral'], $values)) . ')';
+            }
+            return $serverOwned && isset($filter['null_value']) && (string) $filter['null_value'] === $values[0]
+                ? $identifier . ' IS NULL'
+                : $identifier . ' = ' . self::escapeSqlLiteral($values[0]);
+        }
+        $value = is_scalar($filter['value'] ?? null) ? trim((string) $filter['value']) : '';
+        $filter['value'] = $value;
+        if ($filter['type'] === 'text' && $value !== '') {
+            return $identifier . ' LIKE ' . self::escapeSqlLikeContains($value) . " ESCAPE '\\\\'";
+        }
+        if ($filter['type'] === 'date' && preg_match('/^(\d{4})-(\d{2})-(\d{2})$/D', $value, $date) && checkdate((int) $date[2], (int) $date[3], (int) $date[1])) {
+            return '(' . $identifier . ' >= ' . self::escapeSqlLiteral($value . ' 00:00:00')
+                . ' AND ' . $identifier . ' <= ' . self::escapeSqlLiteral($value . ' 23:59:59.999999') . ')';
+        }
+        if ($filter['type'] === 'date' && !$serverOwned
+            && preg_match('/^(\d{4})-(\d{2})-(\d{2})[ T]((?:[01]\d|2[0-3]):[0-5]\d(?::[0-5]\d)?)$/D', $value, $date)
+            && checkdate((int) $date[2], (int) $date[3], (int) $date[1])) {
+            return $identifier . ' = ' . self::escapeSqlLiteral(substr($value, 0, 10) . ' ' . $date[4]);
+        }
+        if ($filter['type'] === 'date') {
+            $filter['value'] = '';
+        }
+        return '';
     }
 
     private static function shouldRenderTableCellRaw(array $column): bool {
@@ -685,6 +752,7 @@ class Plugins {
     }
 
     private static function getDefaultTableSorting(array $columns): array {
+        $default = [];
         foreach ($columns as $column) {
             if (!is_array($column)) {
                 continue;
@@ -694,20 +762,22 @@ class Plugins {
             if ($field === '' || ($sorted !== 'ASC' && $sorted !== 'DESC')) {
                 continue;
             }
-            return [$field => $sorted];
+            if (!empty($column['default_sort'])) {
+                return [$field => $sorted];
+            }
+            if ($default === []) {
+                $default[$field] = $sorted;
+            }
         }
-        return [];
+        return $default;
     }
 
-    private static function quoteSqlIdentifier(string $field, array $allowedFields): ?string {
+    private static function quoteSqlIdentifier(string $field): ?string {
         $field = trim($field);
-        if ($field === '' || !isset($allowedFields[$field])) {
+        if (!preg_match('/^[a-zA-Z_][a-zA-Z0-9_]*(?:\.[a-zA-Z_][a-zA-Z0-9_]*)?$/D', $field)) {
             return null;
         }
-        if (!preg_match('/^[a-zA-Z_][a-zA-Z0-9_]*$/', $field)) {
-            return null;
-        }
-        return '`' . $field . '`';
+        return '`' . str_replace('.', '`.`', $field) . '`';
     }
 
     private static function escapeSqlLiteral(string $value): string {

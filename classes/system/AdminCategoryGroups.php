@@ -25,12 +25,13 @@ final class AdminCategoryGroups {
     }
 
     /** Used by ModelCategories::getCategoriesData on both the count and the paginated results. */
-    public static function listCondition(?int $groupId): string {
+    public static function listCondition(?int $groupId, string $categoryAlias = ''): string {
         if ($groupId === null) {
             return '';
         }
         $db = SafeMySQL::gi();
-        $lookup = $db->parse('SELECT 1 FROM ?n m WHERE m.option_key = CONCAT(?s, category_id)', Constants::GLOBAL_OPTIONS, self::MEMBER);
+        $categoryId = $categoryAlias === '' ? 'category_id' : $db->parse('?n.category_id', $categoryAlias);
+        $lookup = $db->parse('SELECT 1 FROM ?n m WHERE m.option_key = CONCAT(?s, ?p)', Constants::GLOBAL_OPTIONS, self::MEMBER, $categoryId);
         return $groupId === 0 ? 'NOT EXISTS (' . $lookup . ')' :
             'EXISTS (' . $lookup . $db->parse(' AND m.option_value = ?s)', (string) $groupId);
     }

@@ -5,6 +5,9 @@ namespace app\admin;
 use classes\system\SysClass;
 use classes\system\Constants;
 use classes\helpers\ClassNotifications;
+use classes\helpers\FilterService;
+use classes\plugins\SafeMySQL;
+use classes\system\Logger;
 use classes\system\Plugins;
 use classes\system\CacheManager;
 use classes\system\Router;
@@ -12,13 +15,9 @@ use classes\system\Router;
 /**
  * Функции работы с логами
  */
+// @ee-align 257 | @ee-flow 11>3>8 | @ee-intent keep filter maintenance scoped by content language
 trait SystemsTrait {
 
-    /**
-     * Отображает панель управления фильтрами
-     * @param array $params
-     * @return void
-     */
     public function filters_panel($params = []) {
         if (!$this->requireAccess([Constants::ADMIN, Constants::MODERATOR], [
             'return' => 'admin/filters_panel',
@@ -26,133 +25,150 @@ trait SystemsTrait {
         ])) {
             return;
         }
-        $this->loadModel('m_categories');
-        $this->loadModel('m_filters');
-        $categoriesData = $this->models['m_categories']->getCategoriesData('title ASC', 'parent_id IS NULL OR parent_id = 0', 0, 1000, ENV_DEF_LANG);
-        $rootCategories = array_values(array_filter(
-            $categoriesData['data'] ?? [],
-            static fn($category): bool => is_array($category) && !empty($category['category_id'])
-        ));
-        $existingFilters = $this->models['m_filters']->getExistingFiltersSummary(ENV_DEF_LANG);
-        $this->view->set('categories', $rootCategories);
-        $this->view->set('existingFilters', $existingFilters); // Новые данные
-        $this->view->set('page_title', $this->lang['sys.filters_management'] ?? 'Управление фильтрами');
+
+        $language = $this->facetPanelLanguage($_GET) ?? ee_get_default_content_lang_code();
+        $this->prepareFacetPanelTable($language);
+        $title = $this->lang['sys.filters_management'] ?? 'Управление фильтрами';
+        $this->view->set('facetLanguages', ee_get_content_lang_codes());
+        $this->view->set('page_title', $title);
         $this->getStandardViews();
         $this->view->set('is_full_page_load', true);
         $this->view->set('body_view', $this->view->read('v_filters'));
         $this->html = $this->view->read('v_dashboard');
-        $this->parameters_layout["layout_content"] = $this->html;
-        $this->parameters_layout["layout"] = 'dashboard';
-        $this->parameters_layout["title"] = $this->lang['sys.filters_management'] ?? 'Управление фильтрами';
-        $this->parameters_layout["add_script"] .= '<script src="' . $this->getPathController() . '/js/filters_panel.js" type="text/javascript"></script>';
+        $this->parameters_layout['layout_content'] = $this->html;
+        $this->parameters_layout['layout'] = 'dashboard';
+        $this->parameters_layout['title'] = $title;
+        $this->parameters_layout['add_script'] .= '<script src="' . $this->getPathController() . '/js/filters_panel.js" defer></script>';
         $this->showLayout($this->parameters_layout);
     }
 
-    /**
-     * AJAX
-     * Запускает пересчет фильтров для указанной сущности и всех её потомков (ОТЛАДОЧНАЯ ВЕРСИЯ)
-     * @param array $params
-     * @return void
-     */
     public function regenerate_filters($params = []) {
-        $is_ajax = SysClass::isAjaxRequestFromSameSite();
-        if ($is_ajax && !empty($_POST)) {
-            if (!$this->requireAccess([Constants::ADMIN, Constants::MODERATOR], [
-                'ajax' => true,
-                'initiator' => __METHOD__,
-                'ajax_message' => 'Access Denied',
-            ])) {
-                die;
-            }             
-
-            $postData = SysClass::ee_cleanArray($_POST);
-            $startEntityId = (int) ($postData['entity_id'] ?? 0);
-
-            if (!$startEntityId) {
-                echo json_encode(['status' => 'error', 'message' => 'Не указан ID стартовой категории']);
-                die;
-            }
-
-            if (empty($this->models['m_categories'])) {
-                $this->loadModel('m_categories');
-            }
-            $descendants = $this->models['m_categories']->getCategoryDescendantsShort($startEntityId, ENV_DEF_LANG);
-
-            $categoryIdsToProcess = [];
-            if (!empty($descendants)) {
-                foreach ($descendants as $category) {
-                    $categoryIdsToProcess[] = (int) $category['category_id'];
-                }
-            }
-
-            $filterService = new \classes\helpers\FilterService();
-            $processedCount = 0;
-
-            foreach ($categoryIdsToProcess as $categoryId) {
-                $filterService->regenerateFiltersForEntity('category', $categoryId, ENV_DEF_LANG);
-                $processedCount++;
-            }
-
-            $message = 'Фильтры для ' . $processedCount . ' категорий (ID ' . $startEntityId . ' и дочерние) успешно пересчитаны.';
-            echo json_encode(['status' => 'success', 'message' => $message]);
+        if (!SysClass::isAjaxRequestFromSameSite() || ($_SERVER['REQUEST_METHOD'] ?? '') !== 'POST') {
+            $this->sendFacetPanelJson(['status' => 'error'], 405);
+            return;
         }
-        die;
-    }
+        if (!$this->requireAccess([Constants::ADMIN, Constants::MODERATOR], [
+            'ajax' => true,
+            'initiator' => __METHOD__,
+        ]) || !$this->requireCsrfRequest(['redirect' => '/admin/filters_panel', 'initiator' => __METHOD__])) {
+            return;
+        }
 
-    /**
-     * AJAX
-     * Отдает HTML-код ТОЛЬКО таблицы с существующими фильтрами
-     * @param array $params
-     * @return void
-     */
-    public function get_filters_table($params = []) {
-        if (SysClass::isAjaxRequestFromSameSite()) {
-            if (!$this->requireAccess([Constants::ADMIN, Constants::MODERATOR], [
-                'ajax' => true,
-                'initiator' => __METHOD__,
-                'ajax_message' => 'Access Denied',
-            ])) {
-                die;
-            }
-            if (empty($this->models['m_filters'])) {
+        $language = $this->facetPanelLanguage($_POST);
+        $scope = $_POST['scope'] ?? 'branch';
+        $categoryId = filter_var($_POST['entity_id'] ?? '', FILTER_VALIDATE_INT, ['options' => ['min_range' => 1]]);
+        if ($language === null || !in_array($scope, ['all', 'branch'], true) || ($scope === 'branch' && $categoryId === false)) {
+            $this->sendFacetPanelJson(['status' => 'error'], 422);
+            return;
+        }
+
+        $db = SafeMySQL::gi();
+        $lockName = hash('sha256', ENV_DB_NAME . '/' . Constants::FILTERS_TABLE . '/' . $language);
+        if ((int) $db->getOne('SELECT GET_LOCK(?s, 0)', $lockName) !== 1) {
+            $this->sendFacetPanelJson(['status' => 'busy'], 409);
+            return;
+        }
+
+        $httpStatus = 200;
+        try {
+            if ($scope === 'all') {
                 $this->loadModel('m_filters');
-            }            
-            $this->view->set('existingFilters', $this->models['m_filters']->getExistingFiltersSummary(ENV_DEF_LANG));
-            $this->view->set('is_full_page_load', false);
-            echo $this->view->read('v_filters');
+                $ids = $this->models['m_filters']->getCategoryIdsForFilterRegeneration($language);
+            } else {
+                $this->loadModel('m_categories');
+                $branch = $this->models['m_categories']->getCategoryDescendantsShort($categoryId, $language);
+                $ids = (int) ($branch[0]['category_id'] ?? 0) === $categoryId ? array_column($branch, 'category_id') : [];
+            }
+
+            if ($scope === 'branch' && $ids === []) {
+                $response = ['status' => 'error'];
+                $httpStatus = 404;
+            } else {
+                $service = new FilterService();
+                $results = $service->regenerateFiltersForCategories($ids, $language, continueOnError: true);
+                $failed = array_filter($results, static fn(array $result): bool => ($result['status'] ?? '') !== 'success');
+                $succeeded = count($results) - count($failed);
+                $response = [
+                    'status' => $failed === [] ? 'success' : ($succeeded > 0 ? 'partial' : 'error'),
+                    'processed_count' => $succeeded,
+                    'failed_count' => count($failed),
+                    'failed_category_ids' => array_slice(array_keys($failed), 0, 20),
+                ];
+            }
+        } catch (\Throwable $exception) {
+            Logger::error('category_filters', 'Could not rebuild filters in the admin panel', [
+                'language_code' => $language,
+                'scope' => $scope,
+                'exception_type' => $exception::class,
+            ]);
+            $response = ['status' => 'error'];
+            $httpStatus = 500;
+        } finally {
+            $db->getOne('SELECT RELEASE_LOCK(?s)', $lockName);
         }
-        die;
+        $this->sendFacetPanelJson($response, $httpStatus);
     }
 
-    /**
-     * AJAX
-     * Отдает JSON с деталями фильтров для указанной категории
-     * @param array $params
-     * @return void
-     */
-    public function get_filter_details($params = []) {
-        if (SysClass::isAjaxRequestFromSameSite()) {
-            if (!$this->requireAccess([Constants::ADMIN, Constants::MODERATOR], [
-                'ajax' => true,
-                'initiator' => __METHOD__,
-                'ajax_message' => 'Access Denied',
-            ])) {
-                die;
-            }
-            $postData = SysClass::ee_cleanArray($_POST);
-            $entityId = (int) ($postData['entity_id'] ?? 0);
-
-            if ($entityId > 0) {
-                if (empty($this->models['m_filters'])) {
-                    $this->loadModel('m_filters');
-                }
-                $filterDetails = $this->models['m_filters']->getFiltersForEntity($entityId, ENV_DEF_LANG);
-                echo json_encode(['status' => 'success', 'data' => $filterDetails]);
-            } else {
-                echo json_encode(['status' => 'error', 'message' => 'Неверный ID категории']);
-            }
+    public function get_filters_table($params = []) {
+        if (!SysClass::isAjaxRequestFromSameSite() || !$this->requireAccess([Constants::ADMIN, Constants::MODERATOR], [
+            'ajax' => true,
+            'initiator' => __METHOD__,
+        ])) {
+            return;
         }
-        die;
+        $language = $this->facetPanelLanguage($_GET);
+        if ($language === null) {
+            http_response_code(422);
+            return;
+        }
+        $this->prepareFacetPanelTable($language);
+        $this->view->set('is_full_page_load', false);
+        echo $this->view->read('v_filters');
+    }
+
+    public function get_filter_details($params = []) {
+        if (!SysClass::isAjaxRequestFromSameSite() || !$this->requireAccess([Constants::ADMIN, Constants::MODERATOR], [
+            'ajax' => true,
+            'initiator' => __METHOD__,
+        ])) {
+            return;
+        }
+        $params = ($_SERVER['REQUEST_METHOD'] ?? '') === 'POST' ? $_POST : $_GET;
+        $language = $this->facetPanelLanguage($params);
+        $entityId = filter_var($params['entity_id'] ?? '', FILTER_VALIDATE_INT, ['options' => ['min_range' => 1]]);
+        if ($language === null || $entityId === false) {
+            $this->sendFacetPanelJson(['status' => 'error'], 422);
+            return;
+        }
+
+        $this->loadModel('m_filters');
+        $this->sendFacetPanelJson([
+            'status' => 'success',
+            'data' => $this->models['m_filters']->getFiltersForEntity($entityId, $language),
+        ]);
+    }
+
+    private function facetPanelLanguage(array $input): ?string {
+        if (!array_key_exists('language_code', $input)) {
+            return ee_get_default_content_lang_code();
+        }
+        $language = is_string($input['language_code']) ? ee_normalize_lang_code($input['language_code']) : '';
+        return in_array($language, ee_get_content_lang_codes(), true) ? $language : null;
+    }
+
+    private function prepareFacetPanelTable(string $language): void {
+        $search = is_string($_GET['q'] ?? null) ? mb_substr(trim($_GET['q']), 0, 120) : '';
+        $page = filter_var($_GET['page'] ?? 1, FILTER_VALIDATE_INT, ['options' => ['min_range' => 1]]) ?: 1;
+        $this->loadModel('m_filters');
+        $this->view->set('facetLanguage', $language);
+        $this->view->set('facetSearch', $search);
+        $this->view->set('facetTable', $this->models['m_filters']->getCategoryFilterPage($language, $search, $page));
+    }
+
+    private function sendFacetPanelJson(array $payload, int $status = 200): void {
+        http_response_code($status);
+        header('Content-Type: application/json; charset=utf-8');
+        echo json_encode($payload, JSON_UNESCAPED_UNICODE | JSON_INVALID_UTF8_SUBSTITUTE | JSON_THROW_ON_ERROR);
     }
 
     /**

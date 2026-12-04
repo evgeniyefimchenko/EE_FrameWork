@@ -2,9 +2,11 @@
 
 namespace classes\helpers;
 
+use classes\system\Logger;
 use classes\system\PropertyFieldContract;
 use classes\system\SysClass;
 
+// @ee-align 257 | @ee-flow 11>3>8 | @ee-intent keep each category result visible during a batch rebuild
 /**
  * FilterService
  * Материализует доступные фильтры по дереву категорий и
@@ -76,12 +78,25 @@ class FilterService {
     public function regenerateFiltersForCategories(
         array $categoryIds,
         string $languageCode = ENV_DEF_LANG,
-        array|string $statuses = ['active']
+        array|string $statuses = ['active'],
+        bool $continueOnError = false
     ): array {
         $categoryIds = array_values(array_unique(array_filter(array_map('intval', $categoryIds), static fn(int $id): bool => $id > 0)));
         $result = [];
         foreach ($categoryIds as $categoryId) {
-            $result[$categoryId] = $this->regenerateFiltersForEntity('category', $categoryId, $languageCode, $statuses);
+            try {
+                $result[$categoryId] = $this->regenerateFiltersForEntity('category', $categoryId, $languageCode, $statuses);
+            } catch (\Throwable $exception) {
+                if (!$continueOnError) {
+                    throw $exception;
+                }
+                Logger::error('category_filters', 'Category filters could not be rebuilt', [
+                    'category_id' => $categoryId,
+                    'language_code' => $languageCode,
+                    'exception_type' => $exception::class,
+                ]);
+                $result[$categoryId] = ['status' => 'error'];
+            }
         }
         return $result;
     }

@@ -3,6 +3,7 @@
 use classes\system\Constants;
 use classes\plugins\SafeMySQL;
 
+// @ee-align 257 | @ee-flow 11>3>8 | @ee-intent keep facet diagnostics scoped to the selected language
 /**
  * ModelFilters
  * Работа с materialized-слоем фильтров ee_filters.
@@ -165,10 +166,7 @@ class ModelFilters {
             if (!empty($filtersData)) {
                 $values = [];
                 foreach ($filtersData as $propertyId => $payload) {
-                    $jsonOptions = json_encode($payload, JSON_UNESCAPED_UNICODE);
-                    if ($jsonOptions === false) {
-                        continue;
-                    }
+                    $jsonOptions = json_encode($payload, JSON_UNESCAPED_UNICODE | JSON_THROW_ON_ERROR);
                     $values[] = SafeMySQL::gi()->parse(
                         '(?s, ?i, ?i, ?s, ?s)',
                         $entityType,
@@ -227,6 +225,49 @@ class ModelFilters {
             $langCode,
             $langCode
         );
+    }
+
+    public function getCategoryFilterPage(string $languageCode, string $search, int $page): array {
+        $db = SafeMySQL::gi();
+        $perPage = 25;
+        $query = ' FROM ?n WHERE language_code = ?s';
+        $params = [Constants::CATEGORIES_TABLE, $languageCode];
+        if ($search !== '') {
+            $categoryId = filter_var($search, FILTER_VALIDATE_INT, ['options' => ['min_range' => 1]]);
+            if ($categoryId !== false) {
+                $query .= ' AND (category_id = ?i OR LOCATE(?s, title) > 0)';
+                $params[] = $categoryId;
+            } else {
+                $query .= ' AND LOCATE(?s, title) > 0';
+            }
+            $params[] = $search;
+        }
+
+        $total = (int) $db->getOne('SELECT COUNT(*)' . $query, ...$params);
+        $pages = max(1, (int) ceil($total / $perPage));
+        $page = max(1, min($pages, $page));
+        $params[] = ($page - 1) * $perPage;
+        $params[] = $perPage;
+        $categories = $db->getInd('entity_id', 'SELECT category_id AS entity_id, title AS entity_name' . $query
+            . ' ORDER BY title, category_id LIMIT ?i, ?i', ...$params);
+
+        $summary = $categories === [] ? [] : $db->getInd('entity_id', 'SELECT entity_id, COUNT(*) AS filters_count,
+                MAX(recalculated_at) AS last_recalculation FROM ?n
+            WHERE entity_type = ?s AND language_code = ?s AND entity_id IN (?a) GROUP BY entity_id',
+            Constants::FILTERS_TABLE, 'category', $languageCode, array_keys($categories));
+
+        foreach ($categories as $id => &$category) {
+            $category['filters_count'] = (int) ($summary[$id]['filters_count'] ?? 0);
+            $category['last_recalculation'] = $summary[$id]['last_recalculation'] ?? null;
+        }
+        unset($category);
+
+        return ['rows' => array_values($categories), 'page' => $page, 'pages' => $pages, 'total' => $total];
+    }
+
+    public function getCategoryIdsForFilterRegeneration(string $languageCode): array {
+        return SafeMySQL::gi()->getCol('SELECT category_id FROM ?n WHERE language_code = ?s ORDER BY category_id',
+            Constants::CATEGORIES_TABLE, $languageCode);
     }
 
     /**

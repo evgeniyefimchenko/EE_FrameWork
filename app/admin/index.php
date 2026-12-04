@@ -957,11 +957,13 @@ use MessagesTrait,
         ])) {
             return '';
         }
-        $postData = SysClass::ee_cleanArray($_POST);
+        $tableAjax = !empty($_POST) && SysClass::isAjaxRequestFromSameSite();
+        $input = $tableAjax ? $_POST : [];
         $data_table = [
             'columns' => [
                 [
                     'field' => 'user_id',
+                    'sort_field' => 'u.user_id',
                     'title' => 'ID',
                     'sorted' => 'ASC',
                     'filterable' => false,
@@ -969,31 +971,41 @@ use MessagesTrait,
                     'align' => 'center'
                 ], [
                     'field' => 'name',
+                    'filter_sql_field' => 'u.name',
                     'title' => $this->lang['sys.name'],
                     'sorted' => false,
                     'filterable' => true
                 ], [
                     'field' => 'email',
+                    'filter_sql_field' => 'u.email',
                     'title' => $this->lang['sys.email'],
                     'sorted' => false,
                     'filterable' => true
                 ], [
                     'field' => 'user_role',
+                    'sort_field' => 'r.name',
+                    'filter_sql_field' => 'u.user_role',
                     'title' => $this->lang['sys.role'],
                     'sorted' => 'ASC',
                     'filterable' => true
                 ], [
                     'field' => 'active',
+                    'sort_field' => 'u.active',
+                    'filter_sql_field' => 'u.active',
                     'title' => $this->lang['sys.status'],
                     'sorted' => 'ASC',
                     'filterable' => true
                 ], [
                     'field' => 'created_at',
+                    'sort_field' => 'u.created_at',
+                    'filter_sql_field' => 'u.created_at',
                     'title' => $this->lang['sys.sign_up_text'],
                     'sorted' => 'ASC',
                     'filterable' => true
                 ], [
                     'field' => 'last_activ',
+                    'sort_field' => 'u.last_activ',
+                    'filter_sql_field' => 'u.last_activ',
                     'title' => $this->lang['sys.activity'],
                     'sorted' => 'ASC',
                     'filterable' => true
@@ -1060,13 +1072,8 @@ use MessagesTrait,
             $filters['active']['options'][] = ['value' => $k, 'label' => $this->lang[$v]];
         }
 
-        $selected_sorting = [];
-        if ($postData && SysClass::isAjaxRequestFromSameSite()) { // AJAX
-            list($params, $filters, $selected_sorting) = Plugins::ee_showTablePrepareParams($postData, $data_table['columns']);
-            $users_array = $this->users->getUsersData($params['order'], $params['where'], $params['start'], $params['limit']);
-        } else {
-            $users_array = $this->users->getUsersData(false, false, false, 25);
-        }
+        [$listParams, $filters, $selectedSorting] = Plugins::ee_showTablePrepareParams($input, $data_table['columns'], $filters, 'users_table');
+        $users_array = $this->users->getAdminUsersList($listParams['order'], $listParams['where'], $listParams['page'], $listParams['limit']);
 
         foreach ($users_array['data'] as $item) {
             $targetUserRole = (int) ($item['user_role'] ?? 0);
@@ -1102,12 +1109,12 @@ use MessagesTrait,
             ];
         }
         $data_table['total_rows'] = $users_array['total_count'];
-        if ($postData) {
-            echo Plugins::ee_show_table('users_table', $data_table, 'get_users_table', $filters, $postData["page"], $postData["rows_per_page"], $selected_sorting);
+        $table = Plugins::ee_show_table('users_table', $data_table, 'get_users_table', $filters, $users_array['page'], $listParams['limit'], $selectedSorting);
+        if ($tableAjax) {
+            echo $table;
             die;
-        } else {
-            return Plugins::ee_show_table('users_table', $data_table, 'get_users_table', $filters);
         }
+        return $table;
     }
 
     public function login_as_user($params = []): void {
@@ -1215,7 +1222,8 @@ use MessagesTrait,
             SysClass::handleRedirect();
             exit();
         }
-        $postData = SysClass::ee_cleanArray($_POST);
+        $tableAjax = !empty($_POST) && SysClass::isAjaxRequestFromSameSite();
+        $input = $tableAjax ? $_POST : [];
         $data_table = [
             'columns' => [
                 [
@@ -1240,15 +1248,9 @@ use MessagesTrait,
                 ],
             ]
         ];
-        $filters = [];
         $this->loadModel('m_user_edit');
-        $selected_sorting = [];
-        if ($postData && SysClass::isAjaxRequestFromSameSite()) { // AJAX
-            list($params, $filters, $selected_sorting) = Plugins::ee_showTablePrepareParams($postData, $data_table['columns']);
-            $users_array = $this->models['m_user_edit']->get_users_roles_data($params['order'], $params['where'], $params['start'], $params['limit']);
-        } else {
-            $users_array = $this->models['m_user_edit']->get_users_roles_data(false, false, false, 25);
-        }
+        [$listParams, $filters, $selectedSorting] = Plugins::ee_showTablePrepareParams($input, $data_table['columns'], [], 'users_roles_table');
+        $users_array = $this->models['m_user_edit']->get_users_roles_data($listParams['order'], $listParams['where'], $listParams['start'], $listParams['limit']);
 
         foreach ($users_array['data'] as $item) {
             if (!in_array($item['role_id'], [1, 2, 3, 4, 8])) {
@@ -1264,12 +1266,12 @@ use MessagesTrait,
             ];
         }
         $data_table['total_rows'] = $users_array['total_count'];
-        if ($postData) {
-            echo Plugins::ee_show_table('users_roles_table', $data_table, 'get_users_roles_table', $filters, $postData["page"], $postData["rows_per_page"], $selected_sorting);
+        $table = Plugins::ee_show_table('users_roles_table', $data_table, 'get_users_roles_table', $filters, $users_array['page'], $listParams['limit'], $selectedSorting);
+        if ($tableAjax) {
+            echo $table;
             die;
-        } else {
-            return Plugins::ee_show_table('users_roles_table', $data_table, 'get_users_roles_table', $filters);
         }
+        return $table;
     }
 
     /**
@@ -1485,11 +1487,13 @@ use MessagesTrait,
             SysClass::handleRedirect();
             exit();
         }
-        $postData = SysClass::ee_cleanArray($_POST);
+        $tableAjax = !empty($_POST) && SysClass::isAjaxRequestFromSameSite();
+        $input = $tableAjax ? $_POST : [];
         $data_table = [
             'columns' => [
                 [
                     'field' => 'user_id',
+                    'sort_field' => 'u.user_id',
                     'title' => 'ID',
                     'sorted' => 'ASC',
                     'filterable' => false,
@@ -1497,12 +1501,15 @@ use MessagesTrait,
                     'align' => 'center'
                 ], [
                     'field' => 'name',
+                    'sort_field' => 'u.name',
+                    'filter_sql_field' => 'u.name',
                     'title' => $this->lang['sys.name'],
                     'sorted' => true,
                     'filterable' => true,
                     'width' => 30,
                 ], [
                     'field' => 'email',
+                    'filter_sql_field' => 'u.email',
                     'title' => $this->lang['sys.email'],
                     'sorted' => false,
                     'filterable' => true,
@@ -1510,6 +1517,7 @@ use MessagesTrait,
                     'align' => 'center'
                 ], [
                     'field' => 'user_role_text',
+                    'sort_field' => 'r.name',
                     'title' => $this->lang['sys.role'],
                     'sorted' => true,
                     'filterable' => false,
@@ -1532,15 +1540,8 @@ use MessagesTrait,
                 ],
             ]
         ];
-        $filters = [];
-        $this->loadModel('m_user_edit');
-        $selected_sorting = [];
-        if ($postData && SysClass::isAjaxRequestFromSameSite()) { // AJAX
-            list($params, $filters, $selected_sorting) = Plugins::ee_showTablePrepareParams($postData, $data_table['columns']);
-            $users_array = $this->users->getUsersData($params['order'], $params['where'], $params['start'], $params['limit'], true);
-        } else {
-            $users_array = $this->users->getUsersData(false, false, false, 25, true);
-        }
+        [$listParams, $filters, $selectedSorting] = Plugins::ee_showTablePrepareParams($input, $data_table['columns'], [], 'deleted_users_table');
+        $users_array = $this->users->getAdminUsersList($listParams['order'], $listParams['where'], $listParams['page'], $listParams['limit'], true);
         foreach ($users_array['data'] as $item) {
                 $data_table['rows'][] = [
                     'user_id' => $item['user_id'],
@@ -1553,12 +1554,12 @@ use MessagesTrait,
                 ];
         }
         $data_table['total_rows'] = $users_array['total_count'];
-        if ($postData) {
-            echo Plugins::ee_show_table('deleted_users_table', $data_table, 'get_deleted_users_table', $filters, $postData["page"], $postData["rows_per_page"], $selected_sorting);
+        $table = Plugins::ee_show_table('deleted_users_table', $data_table, 'get_deleted_users_table', $filters, $users_array['page'], $listParams['limit'], $selectedSorting);
+        if ($tableAjax) {
+            echo $table;
             die;
-        } else {
-            return Plugins::ee_show_table('deleted_users_table', $data_table, 'get_deleted_users_table', $filters);
         }
+        return $table;
     }
 
     /**

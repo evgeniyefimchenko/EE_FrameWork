@@ -1,5 +1,14 @@
 # Changelog
 
+## v6.1.0 - 2026-12-04
+
+<!-- @ee-align 257 | @ee-flow 11>3>8 | @ee-intent keep list results and applied conditions in sync -->
+
+- Category and page lists keep their filters, content language, sorting, and page in the URL. Changing filters returns to the first page.
+- Table headers remain sortable after a new sort. The lists show the active sort, applied filters, and the range of visible records.
+- Lists accept zero as a filter value. Root categories, role searches, and sorting by related labels use the correct database conditions.
+- The catalog filter maintenance screen shows the scope and outcome of recalculation for the selected language.
+
 ## v6.0.0 - 2026-12-04
 
 <!-- @ee-align 257 | @ee-flow 11>3>8 | @ee-cycle 5>3>6>8>5>1>0 | @ee-finance 9112 -->

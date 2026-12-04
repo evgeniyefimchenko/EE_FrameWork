@@ -52,32 +52,19 @@ class ModelUserEdit {
      *               - 'total_count': общее количество ролей в таблице
      */
     public function get_users_roles_data($order = 'role_id ASC', $where = null, $start = 0, $limit = 100) {
-        $orderString = $order ? $order : 'role_id ASC';
-        $whereString = $where ? $where : ''; // Убрано условие с language_code
-        $start = $start ? $start : 0;
-
-        // Формируем SQL-запрос для получения role_id
-        if ($orderString) {
-            $sql_roles = "SELECT role_id FROM ?n $whereString ORDER BY $orderString LIMIT ?i, ?i";
-        } else {
-            $sql_roles = "SELECT role_id FROM ?n $whereString LIMIT ?i, ?i";
+        $db = SafeMySQL::gi();
+        $order = $order ? $order . ', role_id ASC' : 'role_id ASC';
+        $scope = 'FROM ?n';
+        $args = [Constants::USERS_ROLES_TABLE];
+        if ($where) {
+            $scope .= ' WHERE (?p)';
+            $args[] = $where;
         }
-
-        // Выполняем запрос и получаем данные
-        $res_array = SafeMySQL::gi()->getAll($sql_roles, Constants::USERS_ROLES_TABLE, $start, $limit);
-        $res = [];
-        foreach ($res_array as $role) {
-            $res[] = $this->get_users_role_data($role['role_id']);
-        }
-
-        // Получаем общее количество записей
-        $sql_count = "SELECT COUNT(*) as total_count FROM ?n $whereString";
-        $total_count = SafeMySQL::gi()->getOne($sql_count, Constants::USERS_ROLES_TABLE);
-
-        return [
-            'data' => $res,
-            'total_count' => $total_count
-        ];
+        $total = (int) $db->getOne('SELECT COUNT(*) ' . $scope, ...$args);
+        $limit = max(1, (int) $limit);
+        $offset = min(max(0, (int) $start), max(0, (int) ceil($total / $limit) - 1) * $limit);
+        $rows = $db->getAll('SELECT * ' . $scope . ' ORDER BY ?p LIMIT ?i, ?i', ...[...$args, $order, $offset, $limit]);
+        return ['data' => $rows, 'total_count' => $total, 'page' => intdiv($offset, $limit) + 1];
     }
 
     /**

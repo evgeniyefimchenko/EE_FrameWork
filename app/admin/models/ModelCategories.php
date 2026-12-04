@@ -66,7 +66,7 @@ class ModelCategories {
         $start = $start ? $start : 0;
         $params = [Constants::CATEGORIES_TABLE, $languageCode, $start, $limit];
         if ($where) {
-            $whereString = "$where AND language_code = ?s";
+            $whereString = "($where) AND language_code = ?s";
         } else {
             $whereString = "language_code = ?s";
         }
@@ -89,6 +89,29 @@ class ModelCategories {
             'data' => $res,
             'total_count' => $total_count
         ];
+    }
+
+    /** @ee-align 257 | @ee-flow 11>3>8 | @ee-intent use one catalog scope and avoid loading detail pages per row */
+    public function getAdminCategoriesList(string $order, string $where, int $page, int $limit, string $languageCode): array {
+        $db = SafeMySQL::gi();
+        $scope = 'FROM ?n AS c
+            LEFT JOIN ?n AS p ON c.parent_id = p.category_id
+            LEFT JOIN ?n AS t ON c.type_id = t.type_id
+            WHERE c.language_code = ?s';
+        $args = [Constants::CATEGORIES_TABLE, Constants::CATEGORIES_TABLE, Constants::CATEGORIES_TYPES_TABLE, $languageCode];
+        if ($where !== '') {
+            $scope .= ' AND (?p)';
+            $args[] = $where;
+        }
+        $total = (int) $db->getOne('SELECT COUNT(*) ' . $scope, ...$args);
+        $page = min(max(1, $page), max(1, (int) ceil($total / $limit)));
+        $order = $order === '' ? 'c.category_id ASC' : $order . ', c.category_id ASC';
+        $columns = 'c.category_id, c.title, c.status, c.search_enabled, c.search_scope_mask, c.created_at, c.updated_at, c.language_code,
+            p.title AS parent_title, t.name AS type_name,
+            (SELECT COUNT(*) FROM ?n AS child_page WHERE child_page.category_id = c.category_id) AS pages_count';
+        $rows = $db->getAll('SELECT ' . $columns . ' ' . $scope . ' ORDER BY ?p LIMIT ?i, ?i',
+            Constants::PAGES_TABLE, ...[...$args, $order, ($page - 1) * $limit, $limit]);
+        return ['data' => $rows, 'total_count' => $total, 'page' => $page];
     }
 
     /**

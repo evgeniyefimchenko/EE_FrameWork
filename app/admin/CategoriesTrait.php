@@ -32,7 +32,8 @@ trait CategoriesTrait {
         if (!SysClass::getAccessUser($this->logged_in, $this->access)) {
             SysClass::handleRedirect(200, '/show_login_form?return=admin/categories');
         }
-        $currentContentLanguageCode = ee_get_default_content_lang_code((string) ($_GET['language_code'] ?? \classes\system\Session::get('admin_categories_lang')));
+        $requestedLanguage = is_string($_GET['language_code'] ?? null) ? $_GET['language_code'] : '';
+        $currentContentLanguageCode = ee_get_default_content_lang_code($requestedLanguage ?: (string) \classes\system\Session::get('admin_categories_lang'));
         \classes\system\Session::set('admin_categories_lang', $currentContentLanguageCode);
         /* view */
         $this->getStandardViews();
@@ -424,38 +425,56 @@ trait CategoriesTrait {
             exit();
         }
         $this->loadModel('m_categories');
-        $postData = SysClass::ee_cleanArray($_POST);
+        $tableAjax = $contentLanguageCode === null && SysClass::isAjaxRequestFromSameSite();
+        $input = $tableAjax && $_POST ? $_POST : $_GET;
         $requestedLanguage = is_string($_GET['language_code'] ?? null) ? $_GET['language_code'] : '';
         $languageCode = ee_get_default_content_lang_code((string) ($contentLanguageCode ?: $requestedLanguage ?: \classes\system\Session::get('admin_categories_lang')));
         $groups = AdminCategoryGroups::names();
         $selectedGroup = filter_var($_GET['group'] ?? null, FILTER_VALIDATE_INT);
         $selectedGroup = $selectedGroup === 0 || isset($groups[$selectedGroup]) ? $selectedGroup : null;
-        \classes\system\Session::set('admin_categories_lang', $languageCode);
-        // SysClass::pre($postData);
         $data_table = [
+            'list' => [
+                'history' => true,
+                'method' => 'get',
+                'title' => $this->lang['sys.categories'] ?? 'Категории',
+                'primary_filters' => ['title', 'status', 'search_enabled'],
+                'query' => ['language_code' => $languageCode, 'group' => $selectedGroup],
+                'action' => '/admin/categories',
+            ],
             'columns' => [
                 [
                     'field' => 'category_id',
                     'title' => 'ID',
-                    'sorted' => true,
+                    'sorted' => 'ASC',
+                    'sort_field' => 'c.category_id',
+                    'default_sort' => true,
                     'filterable' => false,
                     'width' => 5,
                     'align' => 'center'
                 ], [
                     'field' => 'title',
+                    'sort_field' => 'c.title',
                     'title' => $this->lang['sys.name'],
                     'sorted' => 'ASC',
                     'filterable' => true
                 ], [
                     'field' => 'parent_id',
+                    'sort_field' => 'p.title',
                     'title' => $this->lang['sys.parent'],
                     'sorted' => 'ASC',
                     'filterable' => true
                 ], [
                     'field' => 'type_id',
+                    'sort_field' => 't.name',
                     'title' => $this->lang['sys.type'],
                     'sorted' => 'ASC',
                     'filterable' => true
+                ], [
+                    'field' => 'status',
+                    'sort_field' => 'c.status',
+                    'title' => $this->lang['sys.status'],
+                    'sorted' => 'ASC',
+                    'filterable' => true,
                 ], [
                     'field' => 'children',
                     'title' => $this->lang['sys.pages'],
@@ -463,11 +482,13 @@ trait CategoriesTrait {
                     'filterable' => false
                 ], [
                     'field' => 'created_at',
+                    'sort_field' => 'c.created_at',
                     'title' => $this->lang['sys.date_create'],
                     'sorted' => 'ASC',
                     'filterable' => true
                 ], [
                     'field' => 'updated_at',
+                    'sort_field' => 'c.updated_at',
                     'title' => $this->lang['sys.date_update'],
                     'sorted' => 'ASC',
                     'filterable' => true
@@ -480,6 +501,7 @@ trait CategoriesTrait {
                     'raw' => true
                 ], [
                     'field' => 'language_code',
+                    'sort_field' => 'c.language_code',
                     'title' => $this->lang['sys.language'],
                     'sorted' => 'ASC',
                     'filterable' => false,
@@ -507,16 +529,23 @@ trait CategoriesTrait {
                 'sorted' => false, 'filterable' => false,
             ]]);
         }
+        $statusLabels = [];
+        foreach (Constants::ALL_STATUS as $key => $label) {
+            $statusLabels[$key] = $this->lang['sys.' . $label] ?? $key;
+        }
         $filters = [
             'title' => [
                 'type' => 'text',
                 'id' => "title",
+                'sql_field' => 'c.title',
                 'value' => '',
                 'label' => $this->lang['sys.name']
             ],
             'parent_id' => [
                 'type' => 'select',
                 'id' => "parent_id",
+                'sql_field' => 'c.parent_id',
+                'null_value' => '0',
                 'value' => [],
                 'label' => 'Родительская категория',
                 'help_text' => 'Показывает только дочерние категории выбранного родителя.'
@@ -524,6 +553,7 @@ trait CategoriesTrait {
             'type_id' => [
                 'type' => 'select',
                 'id' => "type_id",
+                'sql_field' => 'c.type_id',
                 'value' => [],
                 'label' => $this->lang['sys.type'],
                 'options' => [],
@@ -534,6 +564,7 @@ trait CategoriesTrait {
             'search_enabled' => [
                 'type' => 'select',
                 'id' => 'search_enabled',
+                'sql_field' => 'c.search_enabled',
                 'value' => '',
                 'label' => $this->lang['sys.search.title'] ?? 'Поиск',
                 'options' => [
@@ -542,15 +573,28 @@ trait CategoriesTrait {
                     ['value' => 0, 'label' => $this->lang['sys.no'] ?? 'Нет'],
                 ],
             ],
+            'status' => [
+                'type' => 'select',
+                'id' => 'status',
+                'sql_field' => 'c.status',
+                'value' => '',
+                'label' => $this->lang['sys.status'],
+                'options' => [
+                    ['value' => '', 'label' => $this->lang['sys.any'] ?? 'Все'],
+                    ...array_map(static fn($key, $label) => ['value' => $key, 'label' => $label], array_keys($statusLabels), $statusLabels),
+                ],
+            ],
             'created_at' => [
                 'type' => 'date',
                 'id' => "created_at",
+                'sql_field' => 'c.created_at',
                 'value' => '',
                 'label' => $this->lang['sys.date_create']
             ],
             'updated_at' => [
                 'type' => 'date',
                 'id' => "updated_at",
+                'sql_field' => 'c.updated_at',
                 'value' => '',
                 'label' => $this->lang['sys.date_update']
             ],
@@ -558,7 +602,7 @@ trait CategoriesTrait {
         $this->loadModel('m_categories_types');
         $filters['parent_id']['options'] = [
             ['value' => '', 'label' => $this->lang['sys.any'] ?? 'Any'],
-            ['value' => 0, 'label' => $this->lang['sys.without_category'] ?? 'Без категории'],
+            ['value' => 0, 'label' => $this->lang['sys.without_parent'] ?? 'Без родителя'],
         ];
         $allCategories = $this->models['m_categories']->getAllCategories(false, ['category_id', 'title'], $languageCode);
         foreach ($allCategories as $parentCategory) {
@@ -570,20 +614,17 @@ trait CategoriesTrait {
         foreach ($this->models['m_categories_types']->getAllTypes(null, true, null, $languageCode) as $item) {
             $filters['type_id']['options'][] = ['value' => $item['type_id'], 'label' => $item['name']];
         }
-        $selected_sorting = [];
-        $params = ['order' => null, 'where' => '', 'start' => 0, 'limit' => 25];
-        $tableAjax = isset($postData['page'], $postData['rows_per_page']) && SysClass::isAjaxRequestFromSameSite();
-        if ($tableAjax) {
-            $queryColumns = array_filter($data_table['columns'], static fn($column) => $column['field'] !== 'admin_group');
-            list($params, $filters, $selected_sorting) = Plugins::ee_showTablePrepareParams($postData, $queryColumns);
-        } else {
+        [$listParams, $filters, $selectedSorting] = Plugins::ee_showTablePrepareParams($input, $data_table['columns'], $filters, 'category_table');
+        if (!$tableAjax) {
             $this->view->set('categoryGroups', $groups);
             $this->view->set('selectedCategoryGroup', $selectedGroup);
             $this->view->set('groupCategoryChoices', $allCategories);
         }
-        $condition = AdminCategoryGroups::listCondition($selectedGroup);
-        $where = implode(' AND ', array_filter([$params['where'], $condition]));
-        $category_array = $this->models['m_categories']->getCategoriesData($params['order'], $where, $params['start'], $params['limit'], $languageCode);
+        $condition = AdminCategoryGroups::listCondition($selectedGroup, 'c');
+        $where = implode(' AND ', array_filter([$listParams['where'], $condition]));
+        $category_array = $this->models['m_categories']->getAdminCategoriesList(
+            $listParams['order'], $where, $listParams['page'], $listParams['limit'], $languageCode
+        );
         $categoryIds = array_values(array_filter(array_map(static fn(array $item): int => (int) ($item['category_id'] ?? 0), $category_array['data'])));
         $assignments = $groups ? AdminCategoryGroups::assignments($categoryIds) : [];
         $translationsByCategoryId = EntityTranslationService::getTranslationsByEntityIds('category', $categoryIds);
@@ -593,8 +634,9 @@ trait CategoriesTrait {
                 'category_id' => $item['category_id'],
                 'title' => $item['title'],
                 'admin_group' => $groups[$assignments[$item['category_id']] ?? 0] ?? $this->lang['sys.category_group_none'],
-                'parent_id' => $item['parent_title'] ? $item['parent_title'] : 'Без категории',
+                'parent_id' => $item['parent_title'] ?? ($this->lang['sys.without_parent'] ?? 'Без родителя'),
                 'type_id' => $item['type_name'],
+                'status' => $statusLabels[$item['status']] ?? $item['status'],
                 'children' => $item['pages_count'],
                 'search_state' => $this->renderCategorySearchStateCell($item),
                 'language_code' => strtoupper((string) ($item['language_code'] ?? $languageCode)),
@@ -619,13 +661,13 @@ trait CategoriesTrait {
             ];
         }
         $data_table['total_rows'] = $category_array['total_count'];
-        $callback = 'getCategoriesDataTable?' . htmlspecialchars(http_build_query(['language_code' => $languageCode, 'group' => $selectedGroup]), ENT_QUOTES, 'UTF-8');
+        $callback = 'getCategoriesDataTable?' . http_build_query(['language_code' => $languageCode, 'group' => $selectedGroup]);
+        $table = Plugins::ee_show_table('category_table', $data_table, $callback, $filters, $category_array['page'], $listParams['limit'], $selectedSorting);
         if ($tableAjax) {
-            echo Plugins::ee_show_table('category_table', $data_table, $callback, $filters, $postData["page"], $postData["rows_per_page"], $selected_sorting);
+            echo $table;
             die;
-        } else {
-            return Plugins::ee_show_table('category_table', $data_table, $callback, $filters);
         }
+        return $table;
     }
 
     private function prepareCategoryTranslationDraft(int $sourceCategoryId, string $targetLanguageCode): array {

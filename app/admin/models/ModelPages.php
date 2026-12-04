@@ -149,6 +149,30 @@ class ModelPages {
         ];
     }
 
+    /** @ee-align 257 | @ee-flow 11>3>8 | @ee-intent count and list the same pages without rewriting parameter text */
+    public function getAdminPagesList(string $order, string $where, int $page, int $limit, string $languageCode): array {
+        $db = SafeMySQL::gi();
+        $scope = 'FROM ?n AS e
+            LEFT JOIN ?n AS c ON e.category_id = c.category_id AND c.language_code = e.language_code
+            LEFT JOIN ?n AS t ON c.type_id = t.type_id AND t.language_code = e.language_code
+            LEFT JOIN ?n AS parent_page ON e.parent_page_id = parent_page.page_id AND parent_page.language_code = e.language_code
+            WHERE e.language_code = ?s AND e.status IN (?a)';
+        $args = [Constants::PAGES_TABLE, Constants::CATEGORIES_TABLE, Constants::CATEGORIES_TYPES_TABLE,
+            Constants::PAGES_TABLE, $languageCode, Constants::ALL_STATUS];
+        if ($where !== '') {
+            $scope .= ' AND (?p)';
+            $args[] = $where;
+        }
+        $total = (int) $db->getOne('SELECT COUNT(*) ' . $scope, ...$args);
+        $page = min(max(1, $page), max(1, (int) ceil($total / $limit)));
+        $order = $order === '' ? 'e.page_id ASC' : $order . ', e.page_id ASC';
+        $columns = 'e.page_id, e.title, e.status, e.search_enabled, e.search_scope_mask, e.created_at, e.updated_at, e.language_code,
+            c.title AS category_title, t.name AS type_name, parent_page.title AS parent_title';
+        $rows = $db->getAll('SELECT ' . $columns . ' ' . $scope . ' ORDER BY ?p LIMIT ?i, ?i',
+            ...[...$args, $order, ($page - 1) * $limit, $limit]);
+        return ['data' => $rows, 'total_count' => $total, 'page' => $page];
+    }
+
     /**
      * РџРѕР»СѓС‡Р°РµС‚ РґР°РЅРЅС‹Рµ РѕРґРЅРѕР№ СЃС‚СЂР°РЅРёС†С‹ РїРѕ РµС‘ ID
      * @param int $pageId ID СЃС‚СЂР°РЅРёС†С‹, РґР»СЏ РєРѕС‚РѕСЂРѕР№ РЅСѓР¶РЅРѕ РїРѕР»СѓС‡РёС‚СЊ РґР°РЅРЅС‹Рµ

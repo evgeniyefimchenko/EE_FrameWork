@@ -58,6 +58,7 @@ php "$src/inc/cli.php" module:check | jq -e '.errors == [] and .modules["example
 php "$src/tests/manager-access.php" "--base-url=$url"
 php "$src/tests/user-workspace.php" "--base-url=$url"
 php "$src/tests/content-fields.php"
+php "$src/tests/admin-table-state.php"
 php "$src/tests/content-fields-integration.php" "--test-root=$src"
 php "$src/tests/lifecycle-queue.php" "--test-root=$src"
 php "$src/tests/lifecycle-values.php" "--test-root=$src"
