@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # @ee-align 257 | @ee-flow 11>3>8
 # Run only on disposable installations. source = installed predecessor, target = fresh current version.
-set -euo pipefail
+set -Eeuo pipefail
 umask 077
 work=$(realpath "$1")
 bundle=$(realpath "$2")
@@ -9,6 +9,15 @@ src="$work/source"
 target="$work/target"
 restored="$work/recovered"
 state="$work/upgrade-state.json"
+report_failure() {
+    printf 'Release verification failed at line %s\n' "$1" >&2
+    for report in "$work/health.json" "$work/restored-health.json"; do
+        if [[ -s "$report" ]]; then
+            jq -c '{success, alerts_summary, alerts: [.alerts[]? | select(.severity=="critical") | {title, message}]}' "$report" >&2 || true
+        fi
+    done
+}
+trap 'report_failure "$LINENO"' ERR
 test -f "$src/inc/configuration.php" && test -f "$target/tests/upgrade-fixture.php"
 test ! -e "$state"
 test -d "$restored" && test -z "$(ls -A "$restored")"
