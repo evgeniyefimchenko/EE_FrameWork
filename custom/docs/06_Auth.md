@@ -1,5 +1,7 @@
 # Аутентификация и права доступа
 
+<!-- @ee-align 257 | @ee-flow 11>3>8 | @ee-intent document external authentication and account ownership -->
+
 В EE_FrameWork аутентификация построена вокруг `Users` и нового auth-слоя, который разделяет:
 
 - профиль пользователя;
@@ -251,6 +253,8 @@ Security-критичный источник истины для этого ре
 | VK ID | `ENV_AUTH_VK_CLIENT_ID` | `/auth/vk/callback` |
 | Яндекс ID | `ENV_AUTH_YANDEX_CLIENT_ID`, `ENV_AUTH_YANDEX_CLIENT_SECRET` | `/auth/yandex/callback` |
 | Google | `ENV_AUTH_GOOGLE_CLIENT_ID`, `ENV_AUTH_GOOGLE_CLIENT_SECRET` | `/auth/google/callback` |
+
+Для внешнего входа используйте штатное значение `Lax` у `ENV_AUTH_COOKIE_SAMESITE`. При `Strict` браузер пропускает сессионную cookie при возврате от провайдера и проверка `state` завершает вход.
 
 Действует запись из защищённого хранилища. При её отсутствии используются переменные окружения, затем одноимённые константы. Базовый адрес возврата берётся из `ENV_URL_SITE`. Если установка использует другой зарегистрированный адрес, задайте `ENV_AUTH_<ПРОВАЙДЕР>_REDIRECT_URI`. Для production зарегистрируйте точный URL с HTTPS.
 

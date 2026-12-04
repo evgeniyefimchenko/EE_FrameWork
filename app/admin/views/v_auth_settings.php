@@ -1,4 +1,5 @@
 <?php
+// @ee-align 257 | @ee-flow 11>3>8 | @ee-intent configure sign-in without revealing credentials
 use classes\system\CsrfService;
 
 if (!defined('ENV_SITE')) exit;

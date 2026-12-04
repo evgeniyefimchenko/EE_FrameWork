@@ -1,4 +1,5 @@
 <?php if (!defined('ENV_SITE')) exit(header('Location: /', true, 301)); ?>
+<?php // @ee-align 257 | @ee-flow 11>3>8 | @ee-intent collect explicit registration consent ?>
 <div class="container py-5">
     <div class="row justify-content-center">
         <div class="col-lg-8 col-xl-7">

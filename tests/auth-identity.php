@@ -14,7 +14,7 @@ if (PHP_SAPI !== 'cli') {
     exit;
 }
 
-$options = getopt('', ['test-root:', 'with-secret']);
+$options = getopt('', ['test-root:', 'with-secret', 'base-url:']);
 $root = isset($options['test-root']) && is_string($options['test-root']) ? realpath($options['test-root']) : false;
 if (!$root || !is_file($root . '/inc/configuration.php')) {
     fwrite(STDERR, "Usage: php auth-identity.php --test-root=/path/to/installed/test-copy [--with-secret]\n");
@@ -33,6 +33,31 @@ function expectIdentity(bool $condition, string $message): void {
     if (!$condition) {
         throw new RuntimeException($message);
     }
+}
+
+if (isset($options['base-url'])) {
+    $base = (string) $options['base-url'];
+    expectIdentity((bool) preg_match('~^http://127\.0\.0\.1:[0-9]{1,5}$~D', $base), 'Expected a disposable loopback installation.');
+    $route = 'auth/link/' . bin2hex(random_bytes(32));
+    $tokens = [];
+    for ($browser = 0; $browser < 2; $browser++) {
+        $request = curl_init($base . '/' . $route . '?' . http_build_query(['route' => $route]));
+        curl_setopt_array($request, [
+            CURLOPT_RETURNTRANSFER => true, CURLOPT_HEADER => true, CURLOPT_COOKIEFILE => '',
+            CURLOPT_TIMEOUT => 15, CURLOPT_USERAGENT => 'EE-Framework-Release-Check/1',
+        ]);
+        $response = curl_exec($request);
+        $headerBytes = (int) curl_getinfo($request, CURLINFO_HEADER_SIZE);
+        expectIdentity(is_string($response) && curl_getinfo($request, CURLINFO_RESPONSE_CODE) === 200,
+            'Confirmation form did not open.');
+        $headers = substr($response, 0, $headerBytes);
+        expectIdentity((bool) preg_match('/^Cache-Control: [^\r\n]*\bno-store\b/im', $headers)
+            && (bool) preg_match('/^Referrer-Policy: no-referrer\s*$/im', $headers), 'Confirmation response can be cached or disclose its URL.');
+        expectIdentity((bool) preg_match('/name="csrf" value="([a-f0-9]{64})"/', substr($response, $headerBytes), $match),
+            'Confirmation form is missing a CSRF token.');
+        $tokens[] = $match[1];
+    }
+    expectIdentity($tokens[0] !== $tokens[1], 'Two independent browsers received the same confirmation form.');
 }
 
 $google = new GoogleAuthProvider();

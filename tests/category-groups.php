@@ -38,7 +38,7 @@ try {
     $base = ['title' => $name, 'type_id' => (int) $db->insertId(), 'language_code' => $lang];
     $db->query('INSERT INTO ?n SET ?u', Constants::CATEGORIES_TABLE, $base);
     $parent = (int) $db->insertId();
-    $db->query('INSERT INTO ?n SET ?u', Constants::CATEGORIES_TABLE, $base + ['parent_id' => $parent]);
+    $db->query('INSERT INTO ?n SET ?u', Constants::CATEGORIES_TABLE, ['title' => $name . '-child', 'parent_id' => $parent] + $base);
     $child = (int) $db->insertId();
     $db->query('INSERT INTO ?n SET ?u', Constants::PAGES_TABLE, ['title' => $name, 'category_id' => $child, 'language_code' => $lang]);
     $page = (int) $db->insertId();

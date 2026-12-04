@@ -13,6 +13,7 @@ use classes\system\SysClass;
 trait AuthSettingsTrait {
 
     public function auth_settings(array $params = []): void {
+        header('Cache-Control: no-store');
         $action = '/admin/auth_settings';
         if (!$this->requireAccess([Constants::ADMIN], ['return' => 'admin/auth_settings', 'initiator' => __METHOD__])) {
             return;

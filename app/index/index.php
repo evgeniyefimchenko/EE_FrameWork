@@ -1,4 +1,5 @@
 <?php
+// @ee-align 257 | @ee-flow 11>3>8 | @ee-intent route public sign-in and account confirmation
 
 use classes\system\ControllerBase;
 use classes\system\SysClass;
@@ -227,6 +228,7 @@ class ControllerIndex Extends ControllerBase {
      * site.ru/show_login_form?return='help' вернёт на site.ru/help
      */
     public function show_login_form($params = null) {
+        header('Cache-Control: no-store');
         if ($params) {
             SysClass::handleRedirect();
         }
@@ -234,7 +236,7 @@ class ControllerIndex Extends ControllerBase {
         /* view */
         $this->getStandardViews();
         if ($this->view->get('new_user') || !$this->logged_in) {
-            $this->html = $this->view->read('v_login_form');
+            $this->html = $this->view->read('v_login_form', false);
         } else {
             /* Уже авторизован */
             SysClass::handleRedirect(200, $this->getFrontAuthorizedLandingUrl((int) ($this->users->data['user_role'] ?? 0)));
@@ -860,6 +862,8 @@ class ControllerIndex Extends ControllerBase {
     }
 
     private function renderAuthMessagePage(string $title, string $message, string $redirectUrl = '', int $refreshSeconds = 7): void {
+        header('Cache-Control: no-store');
+        header('Referrer-Policy: no-referrer');
         $this->getStandardViews();
         $redirectMeta = $redirectUrl !== '' ? ' <meta http-equiv="refresh" content="' . (int) $refreshSeconds . ';URL=' . htmlspecialchars($redirectUrl, ENT_QUOTES) . '">' : '';
         $this->html = '<div class="container py-5"><div class="row justify-content-center"><div class="col-lg-7">'
@@ -873,6 +877,8 @@ class ControllerIndex Extends ControllerBase {
     }
 
     private function renderAuthPasswordForm(string $title, string $intro, string $actionUrl, string $token, string $submitLabel, string $error = ''): void {
+        header('Cache-Control: no-store');
+        header('Referrer-Policy: no-referrer');
         $this->getStandardViews();
         $this->view->set('auth_form_title', $title);
         $this->view->set('auth_form_intro', $intro);
@@ -880,7 +886,7 @@ class ControllerIndex Extends ControllerBase {
         $this->view->set('auth_form_token', $token);
         $this->view->set('auth_form_submit', $submitLabel);
         $this->view->set('auth_form_error', $error);
-        $this->html = $this->view->read('v_auth_password_form');
+        $this->html = $this->view->read('v_auth_password_form', false);
         $this->parameters_layout["layout"] = 'login_form';
         $this->parameters_layout["layout_content"] = $this->html;
         $this->parameters_layout["title"] = $title;
@@ -890,6 +896,8 @@ class ControllerIndex Extends ControllerBase {
     }
 
     private function renderLegalConsentsForm(string $title, string $intro, string $actionUrl, string $submitLabel, string $error = '', array $options = []): void {
+        header('Cache-Control: no-store');
+        header('Referrer-Policy: no-referrer');
         $this->getStandardViews();
         $this->view->set('legal_form_title', $title);
         $this->view->set('legal_form_intro', $intro);
@@ -904,7 +912,7 @@ class ControllerIndex Extends ControllerBase {
         $this->view->set('legal_form_link_confirmation', !empty($options['link_confirmation']));
         $this->view->set('legal_form_privacy_policy_accepted', !empty($options['privacy_policy_accepted']) ? 1 : 0);
         $this->view->set('legal_form_personal_data_consent_accepted', !empty($options['personal_data_consent_accepted']) ? 1 : 0);
-        $this->html = $this->view->read('v_legal_consents_form');
+        $this->html = $this->view->read('v_legal_consents_form', false);
         $this->parameters_layout["layout"] = 'login_form';
         $this->parameters_layout["layout_content"] = $this->html;
         $this->parameters_layout["title"] = $title;

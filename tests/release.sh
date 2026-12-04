@@ -53,7 +53,7 @@ upgrade --apply | jq -e '.revision == "2" and .applied == ["api_key_scopes", "pa
 upgrade --apply | jq -e '.pending == [] and .applied == []' >/dev/null
 php "$src/tests/upgrade-fixture.php" check "$src" "$state"
 php "$src/tests/api-keys.php" "--base-url=$url" "--fixture=$state"
-php "$src/tests/auth-identity.php" "--test-root=$src"
+php "$src/tests/auth-identity.php" "--test-root=$src" "--base-url=$url"
 php -d "session.save_path=$work/sessions" "$src/tests/auth-identity.php" "--test-root=$src" --with-secret
 php "$src/tests/auth-providers.php"
 php "$src/tests/category-groups.php" "--test-root=$src"

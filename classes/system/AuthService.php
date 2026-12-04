@@ -1,4 +1,5 @@
 <?php
+// @ee-align 257 | @ee-flow 11>3>8 | @ee-intent verify identity before granting account access
 
 namespace classes\system;
 

@@ -1,4 +1,5 @@
 <?php if (!defined('ENV_SITE')) exit(header('Location: /', true, 301)); ?>
+<?php // @ee-align 257 | @ee-flow 11>3>8 | @ee-intent offer configured registration methods ?>
 <?php
 $siteContent = is_array($siteContent ?? null) ? $siteContent : [];
 $authContent = is_array($siteContent['auth']['registration'] ?? null) ? $siteContent['auth']['registration'] : [];
