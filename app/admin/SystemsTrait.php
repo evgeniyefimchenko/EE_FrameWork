@@ -38,7 +38,7 @@ trait SystemsTrait {
         $this->parameters_layout['layout_content'] = $this->html;
         $this->parameters_layout['layout'] = 'dashboard';
         $this->parameters_layout['title'] = $title;
-        $this->parameters_layout['add_script'] .= '<script src="' . $this->getPathController() . '/js/filters_panel.js" defer></script>';
+        $this->parameters_layout['add_script'] .= '<script src="' . $this->getPathController() . '/js/filters_panel.js?v=' . rawurlencode((string) ENV_VERSION_CORE) . '" defer></script>';
         $this->showLayout($this->parameters_layout);
     }
 

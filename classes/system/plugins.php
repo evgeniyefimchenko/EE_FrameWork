@@ -68,7 +68,7 @@ class Plugins {
         $html .= self::generatePagination($idTable, $page, $dataTable, $currentRowsPerPage, (int) $max_buttons);
         $html .= self::generateRowsPerPageSection($idTable, $dataTable, $currentRowsPerPage, $page) . '</div>';
         if (!SysClass::isAjaxRequestFromSameSite()) { // Не подгружаем если AJAX запрос
-            $html .= '<script src="' . ENV_URL_SITE . '/assets/js/plugins/ee_show_table.js" type="text/javascript"></script>';
+            $html .= '<script src="' . ENV_URL_SITE . '/assets/js/plugins/ee_show_table.js?v=' . rawurlencode((string) ENV_VERSION_CORE) . '" type="text/javascript"></script>';
         }
         return $html . '</div>';
     }
