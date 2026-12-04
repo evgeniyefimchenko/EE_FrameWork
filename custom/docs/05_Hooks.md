@@ -105,30 +105,20 @@ Bootstrap сам поднимет namespace `custom\`.
 
 ## Что должно жить в custom
 
-`custom/` — это не место для маршрутов и не замена `app/`.
-
-Сюда выносятся:
-
-- project-specific hooks;
-- custom bootstrap;
-- сервисные классы проекта;
-- интеграционная логика, которую нельзя потерять при обновлении ядра.
-
-Практическая структура:
+`custom/` содержит хуки, сервисы и интеграции конкретного проекта. Для подключения проектного HTTP-маршрута положите манифест модуля в `custom/modules/<id>/module.json`, а класс обработчика в `custom/src/`.
 
 ```text
 custom/
 ├─ hooks.php
 ├─ bootstrap.php
+├─ modules/
+│  ├─ enabled.json
+│  └─ <id>/module.json
 └─ src/
    └─ ...
 ```
 
-Что важно:
-
-- маршруты, контроллеры, `js/css/views/models` по-прежнему создаются в `app/...`;
-- `inc/hooks.php` и `inc/startup.php` не должны использоваться как точка проектной кастомизации;
-- `custom/` — это upgrade-safe слой проекта, а не “временная папка под всё подряд”.
+Контроллеры, модели и представления приложения размещаются в `app/`. Для включённого модуля запрос `/modules/run/{name}` принимает штатный контроллер `app/modules/index.php`. Метод HTTP, право и обработчик задаёт манифест. [Контракт проектного модуля](/docs/project-modules)
 
 ## Практические сценарии
 
@@ -163,27 +153,16 @@ ee_add_custom_hook('afterUpdatePropertySetComposition', [\custom\PropertyHooks::
 
 ### Auth-роутинг и разделение контуров
 
-Для auth и role-based маршрутизации в ядре есть три практических hook key:
-
-- `auth.landing_url` — определяет landing URL после авторизации внутри core-контуров;
-- `auth.front_landing_url` — определяет landing URL для публичных auth-flow и frontend-меню;
-- `auth.route_guard` — позволяет project-specific коду принять решение, можно ли пользователю оставаться в текущем контуре (`/admin`, `/manager`, `/user`) или его нужно перенаправить.
-
-Пример регистрации:
+`ControllerBase` вызывает два хука. Фильтр `auth.landing_url` получает внутренний адрес перехода, числовую роль и строку `core`. Обработчик `auth.route_guard` получает контекст запроса авторизованного пользователя и может вернуть адрес перенаправления.
 
 ```php
 <?php
 
 ee_add_custom_hook('auth.landing_url', [\custom\ProjectAuthPolicy::class, 'filterLandingUrl'], 10);
-ee_add_custom_hook('auth.front_landing_url', [\custom\ProjectAuthPolicy::class, 'filterFrontLandingUrl'], 10);
 ee_add_custom_hook('auth.route_guard', [\custom\ProjectAuthPolicy::class, 'guardRoute'], 10);
 ```
 
-Практический смысл:
-
-- ядро знает только о точках расширения;
-- project-specific правило “менеджер живёт только в `/manager`, пользователь только в `/user`” описывается в `custom/`;
-- обновление ядра не должно затирать auth-политику проекта.
+Права проверяет контроллер при каждом обращении к действию. Менеджер уже направляется в `/manager` штатным контроллером админки. Проектный хук нужен, если требуется дополнительное правило перенаправления. [Роли и права доступа](/docs/auth)
 
 ## Правила хорошего hook-кода
 

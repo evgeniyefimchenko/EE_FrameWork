@@ -147,13 +147,14 @@ Layout собирает итоговую страницу:
 
 ### custom/
 
-`custom/` — единственная upgrade-safe точка проектного кода.
+`custom/` содержит проектный код, декларации модулей и пакеты свойств.
 
 Используйте:
 
 - `custom/hooks.php`
 - `custom/bootstrap.php`
 - `custom/src/...`
+- `custom/modules/...` для деклараций маршрутов, прав и совместимости. [Проектные модули](/docs/project-modules)
 
 ### Hook API
 

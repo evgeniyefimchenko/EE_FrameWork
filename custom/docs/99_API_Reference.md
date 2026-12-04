@@ -133,15 +133,8 @@
 
 ### Практические core hook key для auth-routing
 
-- `auth.landing_url`
-- `auth.front_landing_url`
-- `auth.route_guard`
-
-Практический смысл:
-
-- `auth.landing_url` — базовый landing URL внутри внутренних auth-flow;
-- `auth.front_landing_url` — landing URL для frontend login/activation/recovery/provider flows;
-- `auth.route_guard` — `Hook::until(...)` guard для contour isolation между `/admin`, `/manager` и `/user`.
+- `auth.landing_url` меняет адрес для сценариев, которые вызывают метод `ControllerBase::getDefaultAuthorizedLandingUrl()`.
+- `auth.route_guard` позволяет проекту перенаправить авторизованного пользователя по контексту запроса. Доступ к действиям проверяют контроллеры. [Аутентификация и права](06_Auth.md)
 
 ## Users
 
@@ -433,7 +426,11 @@ Redirect и штатный error flow.
 
 ### `ApiKeyService::generateForUser(int $userId, string $label = 'Default API key', string $scope = ApiKeyService::CONTENT_WRITE): array`
 
-Выдаёт отдельный ключ с правами `content:write` или `schema:read` и сохраняет его хеш. Другие ключи продолжают работать.
+Выдаёт активному администратору отдельный ключ с одной областью из `ApiKeyService::SCOPES`. Возвращает полный ключ в `api_key` только при выдаче. В БД сохраняет SHA-256, префикс, область и метаданные. В PHP область по умолчанию равна `content:write`, поэтому при выдаче ключа для чтения передайте `ApiKeyService::CONTENT_READ` явно. В админке администратор выпускает ключ для своего профиля с выбранной областью.
+
+### `ApiKeyService::getActiveKeysForUser(int $userId): array`
+
+Возвращает активные ключи владельца по убыванию `api_key_id`. В списке доступны `key_prefix`, `label`, `access_scope` и метаданные использования.
 
 ### `ApiKeyService::revokeForUser(int $userId, int $apiKeyId): bool`
 
@@ -495,11 +492,23 @@ Redirect и штатный error flow.
 
 ## ContentApiService
 
-`classes\system\ContentApiService` работает внутри загруженного фреймворка. При обращении по HTTP контроллер `/api/v1` проверяет ключ активного администратора до вызова сервиса. Для чтения схемы достаточно `schema:read`. Чтение существующей сущности и операции записи требуют `content:write`. При прямом вызове PHP проверку доступа выполняет вызывающий код.
+`classes\system\ContentApiService` работает внутри загруженного фреймворка. Контроллер `/api/v1` проверяет ключ активного администратора. При прямом вызове PHP проверку доступа выполняет вызывающий код.
+
+| Область ключа | Доступ по HTTP |
+|---|---|
+| `schema:read` | Чтение схемы |
+| `content:read` | Чтение схемы, отдельной сущности, списка и поиск |
+| `content:write` | Все операции чтения, создание через `POST`, изменение через `PUT` или `PATCH` |
 
 ### `$service->getEntity(string $entityType, int $entityId, string $languageCode = ''): OperationResult`
 
 Читает категорию или страницу вместе с `properties`.
+
+### `$service->listEntities(string $entityType, array $query): OperationResult`
+
+Для `page` передайте `category_id`, для `category` передайте `type_id`. В обоих случаях обязателен `language_code`. Для точного поиска по скалярному полю добавьте `set_key`, `property_key`, `field_uid` и строку `value`. Артикулы `00123` и `123` различаются.
+
+При успехе `getData()['items']` содержит краткие записи в порядке возрастания ID. `limit` принимает от 1 до 100, по умолчанию 25. Передавайте `next_after_id` в `after_id` с прежним фильтром до получения `null`. При точном поиске даже пустая страница может содержать курсор продолжения.
 
 ### `$service->createEntity(string $entityType, array $payload): OperationResult`
 
@@ -512,6 +521,8 @@ Redirect и штатный error flow.
 ### `$service->getEntitySchema(string $entityType, int $contextId, string $languageCode = ''): OperationResult`
 
 Передай положительный целочисленный `$contextId` из целевой установки. Для `page` это ID категории (`category_id`), для `category` это ID типа категории (`type_id`). Контекст должен существовать для выбранного языка. Результат содержит `entity_fields`, `entity_defaults` и назначенные `properties`.
+
+Для записи через `createEntity()` и `updateEntity()` передавай `set_key`, `property_key` и `fields[].uid` из одной записи схемы. Допустима также пара локальных `set_id` и `property_id`. При одновременной передаче ключей и ID все идентификаторы должны указывать на одно назначение. При несовпадении сервис возвращает `validation_error` до записи.
 
 Пример чтения схемы страницы для известного `$categoryId` после проверки доступа.
 
@@ -553,7 +564,7 @@ if ($result->isSuccess()) {
 
 В повторяемом родительском свойстве `value` поля `repeatable-group` содержит двумерный массив. Внешний индекс выбирает элемент родителя, внутренний индекс выбирает строку группы. Значения участвуют в поиске. Для фильтрации по вложенным датам или ценам нужна прикладная логика.
 
-Контроллер `/api/v1` ограничивает частоту запросов, записывает успешные чтения схем и сущностей, создание и обновление в журнал аудита и возвращает ошибки в формате JSON. [Контракт HTTP API](13_CatalogApi.md)
+Контроллер `/api/v1` ограничивает частоту запросов и пишет в журнал аудита успешное чтение схем, сущностей и коллекций, создание и обновление. Ошибки возвращаются в формате JSON. [Контракт HTTP API](13_CatalogApi.md)
 
 ## Константы, которые нужно помнить
 

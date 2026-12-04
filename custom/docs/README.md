@@ -32,12 +32,14 @@ EE_FrameWork — это PHP-фреймворк с явным front controller, M
 17. [Security и production hardening](/docs/security)
 18. [API Reference](/docs/api-reference)
 19. [Content API v1](/docs/catalog-api)
+20. [Приём оплаты](/docs/payments)
+21. [Проектные модули](/docs/project-modules)
 
 ## Что важно понять про EE_FrameWork сразу
 
 - `index.php` — единая точка входа HTTP.
 - production web server должен исполнять PHP только через front controller.
-- `inc/configuration.php` создаётся установщиком и хранит только настройки конкретного сайта.
+- `inc/configuration.php` создаётся установщиком и хранит настройки конкретного сайта. Этот файл исключён из Git.
 - `inc/configuration.sample.php` — шаблон конфигурации для репозитория.
 - `inc/bootstrap.php` собирает runtime ядра, вычисляет производные константы и подключает `custom/`.
 - `Router` определяет контроллер, action и аргументы из URL.
@@ -59,7 +61,7 @@ EE_FrameWork — это PHP-фреймворк с явным front controller, M
 /classes/helpers/          helper- и service-классы
 /app/                      контроллеры, views, js/css, models по модулям
 /app/docs/                 docs-модуль как обычный маршрут фреймворка
-/custom/                   upgrade-safe слой проекта
+/custom/                   проектные модули, хуки и сервисы
 /custom/docs/              исходники пользовательской документации
 /uploads/                  пользовательские файлы и данные
 /layouts/                  layout-шаблоны
@@ -76,7 +78,7 @@ EE_FrameWork — это PHP-фреймворк с явным front controller, M
 Это разделение сделано специально:
 
 - исходники документации не смешиваются с ядром;
-- обновление платформы не должно затереть проектные тексты;
+- проектные тексты и навигация хранятся в `custom/docs/`;
 - docs-модуль остаётся обычным маршрутом фреймворка.
 
 Если вы обновляете документацию, редактируйте `custom/docs/`, а не layout и не core hooks.
