@@ -75,7 +75,8 @@ try {
         ]);
         [$status, $response] = $request($curl, 'login', ['email' => $email, 'password' => $password]);
         $login = json_decode($response, true);
-        expectAccess($status === 200 && ($login['status'] ?? '') === 'success', "Local login failed for fixture role $role.");
+        expectAccess($status === 200 && ($login['status'] ?? '') === 'success',
+            "Local login failed for fixture role $role (HTTP $status, " . ($login['status'] ?? 'no status') . ').');
 
         [$status, $response] = $request($curl, 'manager');
         if ($role === Constants::MANAGER) {
