@@ -301,22 +301,10 @@
     document.addEventListener('click', event => {
         const control = event.target.closest(sortSelector + ', .pagination [data-page], [data-remove-filter], .expand_nested_table');
         const table = control?.closest(tableSelector);
-        if (!table || !getEndpoint(table)) {
+        if (!table) {
             return;
         }
-        const form = getForm(table);
-        event.preventDefault();
-        if (control.matches(sortSelector)) {
-            setSort(form, 'sort_' + sortField(control, getTableId(table)), control.dataset.currentSort === 'ASC' ? 'DESC' : 'ASC');
-            setHidden(form, 'page', 1);
-        } else if (control.matches('.pagination [data-page]')) {
-            setHidden(form, 'page', control.dataset.page);
-        } else if (control.hasAttribute('data-remove-filter')) {
-            const params = formParams(table, form);
-            params.delete(control.dataset.removeFilter, control.dataset.filterValue);
-            applyFilterValues(table, form, params);
-            setHidden(form, 'page', 1);
-        } else {
+        if (control.matches('.expand_nested_table')) {
             const detail = document.getElementById(control.getAttribute('data-nested_table')?.replace(/^#/, ''));
             if (detail) {
                 const opening = detail.hidden || getComputedStyle(detail).display === 'none';
@@ -327,6 +315,22 @@
                 control.querySelector('i')?.classList.toggle('fa-minus', opening);
             }
             return;
+        }
+        if (!getEndpoint(table)) {
+            return;
+        }
+        const form = getForm(table);
+        event.preventDefault();
+        if (control.matches(sortSelector)) {
+            setSort(form, 'sort_' + sortField(control, getTableId(table)), control.dataset.currentSort === 'ASC' ? 'DESC' : 'ASC');
+            setHidden(form, 'page', 1);
+        } else if (control.matches('.pagination [data-page]')) {
+            setHidden(form, 'page', control.dataset.page);
+        } else {
+            const params = formParams(table, form);
+            params.delete(control.dataset.removeFilter, control.dataset.filterValue);
+            applyFilterValues(table, form, params);
+            setHidden(form, 'page', 1);
         }
         requestAction(table);
     });
