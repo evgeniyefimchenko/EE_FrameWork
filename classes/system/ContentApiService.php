@@ -37,6 +37,16 @@ final class ContentApiService {
         if ($languageCode === null) {
             return OperationResult::validation('Unsupported content language.', ['field' => 'language_code']);
         }
+        $db = SafeMySQL::gi();
+        if ($db->getOne('SELECT @@session.in_transaction')) {
+            return $this->readEntity($entityType, $entityId, $languageCode);
+        }
+        // Keep the row, assignments and property values in a single snapshot for the GET validator.
+        $db->query('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ');
+        return ContentWriteTransaction::run(fn() => $this->readEntity($entityType, $entityId, $languageCode));
+    }
+
+    private function readEntity(string $entityType, int $entityId, string $languageCode): OperationResult {
         $entityData = $this->loadEntityRow($entityType, $entityId, $languageCode);
         if (!is_array($entityData)) {
             return OperationResult::failure('Entity not found.', 'entity_not_found', [
@@ -159,14 +169,14 @@ final class ContentApiService {
         return $this->saveEntity($entityType, null, $payload);
     }
 
-    public function updateEntity(string $entityType, int $entityId, array $payload): OperationResult {
+    public function updateEntity(string $entityType, int $entityId, array $payload, ?string $ifMatch = null): OperationResult {
         if ($entityId <= 0) {
             return OperationResult::validation('Invalid entity ID.');
         }
-        return $this->saveEntity($entityType, $entityId, $payload);
+        return $this->saveEntity($entityType, $entityId, $payload, $ifMatch);
     }
 
-    private function saveEntity(string $entityType, ?int $entityId, array $payload): OperationResult {
+    private function saveEntity(string $entityType, ?int $entityId, array $payload, ?string $ifMatch = null): OperationResult {
         $entityType = $this->normalizeEntityType($entityType);
         if ($entityType === '') {
             return OperationResult::validation('Unsupported entity type.');
@@ -174,6 +184,14 @@ final class ContentApiService {
 
         $db = SafeMySQL::gi();
         $nested = (bool) $db->getOne('SELECT @@session.in_transaction');
+        if ($ifMatch !== null) {
+            if ($nested) {
+                // A caller's existing repeatable-read snapshot can predate our owner lock.
+                return OperationResult::failure('Start the conditional update outside an existing transaction.', 'conditional_transaction_active');
+            }
+            // Lock current reads of the full representation, including definitions and property values.
+            $db->query('SET TRANSACTION ISOLATION LEVEL SERIALIZABLE');
+        }
         $savepoint = uniqid('ee_content_');
         if ($nested) {
             $db->query('SAVEPOINT ?n', $savepoint);
@@ -182,7 +200,7 @@ final class ContentApiService {
         }
         $finished = false;
         try {
-            $result = $this->writeEntity($entityType, $entityId, $payload);
+            $result = $this->writeEntity($entityType, $entityId, $payload, $ifMatch);
             if ($result->isSuccess()) {
                 if ($nested) {
                     $db->query('RELEASE SAVEPOINT ?n', $savepoint);
@@ -207,7 +225,7 @@ final class ContentApiService {
         }
     }
 
-    private function writeEntity(string $entityType, ?int $entityId, array $payload): OperationResult {
+    private function writeEntity(string $entityType, ?int $entityId, array $payload, ?string $ifMatch): OperationResult {
         $entityPayload = $this->unwrapEntityPayload($payload, $entityType);
         $languageCode = $this->normalizeLanguageCode($payload['language_code'] ?? $entityPayload['language_code'] ?? '');
         if ($languageCode === null) {
@@ -228,7 +246,16 @@ final class ContentApiService {
                 $table, $idKey, $entityId, $languageCode
             );
             if (!$current) {
+                if ($ifMatch !== null) {
+                    return ContentEntityTag::failed();
+                }
                 return OperationResult::failure('Entity not found.', 'entity_not_found', ['entity_type' => $entityType, 'entity_id' => $entityId, 'language_code' => $languageCode]);
+            }
+            if ($ifMatch !== null && trim($ifMatch, " \t") !== '*') {
+                $snapshot = $this->readEntity($entityType, $entityId, $languageCode);
+                if ($snapshot->isFailure() || !ContentEntityTag::matches($ifMatch, ContentEntityTag::forData($snapshot->getData()))) {
+                    return ContentEntityTag::failed();
+                }
             }
             $entityPayload = $writeCore ? $this->mergeFieldsForUpdate($entityType, $entityPayload, $current) : $current;
             $entityPayload[$idKey] = $entityId;
@@ -275,7 +302,7 @@ final class ContentApiService {
                 return $result;
             }
         }
-        return $this->getEntity($entityType, $savedId, $languageCode);
+        return $this->readEntity($entityType, $savedId, $languageCode);
     }
 
     private function buildEntityPayload(string $entityType, array $entityData, string $languageCode): array {

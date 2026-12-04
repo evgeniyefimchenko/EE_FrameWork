@@ -18,6 +18,7 @@ Router в EE_FrameWork разбирает URL и превращает его в 
 /admin                    -> app/admin/index.php -> index()
 /admin/pages              -> app/admin/index.php -> pages()
 /manager                  -> app/manager/index.php -> index()
+/user                     -> app/user/index.php -> index()
 /modules/run/order-status -> app/modules/index.php -> run(['order-status'])
 /hello                    -> app/hello/index.php -> index()
 /hello/edit/id/15         -> app/hello/index.php -> edit(['id', '15'])
@@ -54,6 +55,8 @@ Router в EE_FrameWork разбирает URL и превращает его в 
 ## Статические и динамические маршруты
 
 Для контроллеров приложения путь формируется из структуры `app/`. У раздела `/manager` есть одно действие. Оно доступно менеджеру по праву `manager.workspace`, принимает GET и HEAD. Например, `/manager?payment_id=123` показывает результат поиска платежа по ID при наличии права `payments.lookup`.
+
+Раздел `/user` открывается с GET или HEAD по праву `account.workspace`. Действия `/user/profile` и `/user/password` принимают POST с токеном CSRF. Владелец данных определяется текущей сессией.
 
 Проектные модули используют общий адрес `/modules/run/{name}`. Имя и метод HTTP должны совпадать с маршрутом в `custom/modules/<id>/module.json`, а ID модуля должен входить в `custom/modules/enabled.json`. Контроллер проверяет роль по объявленному праву. Для POST, PUT, PATCH и DELETE требуется CSRF-токен именно этого пути. Неизвестная пара метода и пути возвращает 404, ошибка конфигурации включённых модулей возвращает 503. Проверить манифесты можно командой `php inc/cli.php module:check`. [Проектные модули](/docs/project-modules)
 

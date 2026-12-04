@@ -311,15 +311,7 @@ abstract class ControllerBase {
     }
 
     protected function getDefaultAuthorizedLandingUrl(int $userRole): string {
-        $defaultUrl = match ((int) $userRole) {
-            Constants::ADMIN,
-            Constants::MODERATOR,
-            Constants::SYSTEM => '/admin',
-            Constants::MANAGER => '/manager',
-            Constants::USER => '/user',
-            default => '/',
-        };
-        return (string) Hook::filter('auth.landing_url', $defaultUrl, $userRole, 'core');
+        return (string) Hook::filter('auth.landing_url', AccessPolicy::landingPath($userRole), $userRole, 'core');
     }
 
     protected function getAuthorizedLandingUrlForUserId(int $userId): string {

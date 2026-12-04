@@ -965,7 +965,7 @@ class AuthService {
             ClassMessages::set_message_user(
                 $userId,
                 (int) $systemId,
-                'Заполните свой профиль <a href="' . ENV_URL_SITE . '/admin/user_edit/id/' . $userId . '">тут</a>',
+                'Заполните свой профиль <a href="' . ENV_URL_SITE . '/user">в личном кабинете</a>',
                 'info'
             );
         }

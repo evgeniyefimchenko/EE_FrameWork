@@ -59,7 +59,7 @@ final class ControllerManager extends ControllerBase {
         $this->view->set('manager', [
             'name' => (string) ($user['name'] ?? ''),
             'email' => (string) ($user['email'] ?? ''),
-            'notifications' => array_column((array) ($user['notifications'] ?? []), 'text'),
+            'notifications' => array_column((array) $this->view->get('notifications'), 'text'),
         ]);
         $this->view->set('payment', $payment);
         $this->view->set('canLookupPayment', $canLookupPayment);

@@ -1,6 +1,7 @@
 <?php
 
 use classes\system\ControllerBase;
+use classes\system\AccessPolicy;
 use classes\system\ApiKeyService;
 use classes\system\CsrfService;
 use classes\system\SysClass;
@@ -56,11 +57,17 @@ use MessagesTrait,
 
     public function __construct($view = null) {
         parent::__construct($view);
-        if ((int) ($this->users->data['user_role'] ?? 0) !== Constants::MANAGER) {
+        if (!$this->logged_in) {
+            $this->requireAccess(AccessPolicy::ADMIN_ROLES, ['initiator' => __METHOD__]);
+            exit;
+        }
+        $role = (int) ($this->users->data['user_role'] ?? 0);
+        if (in_array($role, AccessPolicy::ADMIN_ROLES, true)) {
             return;
         }
-        if (ENV_CONTROLLER_ACTION === 'index' && ($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'GET') {
-            SysClass::handleRedirect(302, '/manager');
+        if (ENV_CONTROLLER_ACTION === 'index' && ENV_CONTROLLER_ARGS === []
+            && in_array($_SERVER['REQUEST_METHOD'] ?? 'GET', ['GET', 'HEAD'], true)) {
+            SysClass::handleRedirect(302, AccessPolicy::landingPath($role));
             exit;
         }
         http_response_code(403);
@@ -71,7 +78,7 @@ use MessagesTrait,
      * Главная страница админ-панели
      */
     public function index($params = []): void {
-        if (!$this->requireAccess([Constants::ALL_AUTH], [
+        if (!$this->requireAccess(AccessPolicy::ADMIN_ROLES, [
             'return' => 'admin',
             'initiator' => __METHOD__,
         ])) {

@@ -31,16 +31,21 @@ function checkKey(bool $ok, string $message): void {
     }
 }
 
-function checkHttp(string $base, string $key, string $method, string $path, array $params, int $status, string $code, ?array $payload = null): array {
+function checkHttp(string $base, string $key, string $method, string $path, array $params, int $status, string $code, ?array $payload = null,
+    ?string $ifMatch = null, ?string &$etag = null): array {
     $route = 'api/v1/' . $path;
     // The route query reproduces the rewrite used by Apache/nginx on the PHP development server.
     $url = $base . '/' . $route . '?' . http_build_query(['route' => $route] + $params);
     $request = curl_init($url);
     $headers = ['Authorization: Bearer ' . $key, 'Accept: application/json'];
+    if ($ifMatch !== null) {
+        $headers[] = 'If-Match: ' . $ifMatch;
+    }
     if ($payload !== null) {
         $headers[] = 'Content-Type: application/json';
         curl_setopt($request, CURLOPT_POSTFIELDS, json_encode($payload, JSON_THROW_ON_ERROR));
     }
+    $etag = null;
     curl_setopt_array($request, [
         CURLOPT_CUSTOMREQUEST => $method,
         CURLOPT_USERAGENT => 'EE-Framework-Release-Check/1',
@@ -48,6 +53,12 @@ function checkHttp(string $base, string $key, string $method, string $path, arra
         CURLOPT_RETURNTRANSFER => true,
         CURLOPT_TIMEOUT => 10,
         CURLOPT_PROXY => '',
+        CURLOPT_HEADERFUNCTION => static function (CurlHandle $curl, string $line) use (&$etag): int {
+            if (str_starts_with(strtolower($line), 'etag:')) {
+                $etag = trim(substr($line, 5));
+            }
+            return strlen($line);
+        },
     ]);
     $body = curl_exec($request);
     $httpStatus = curl_getinfo($request, CURLINFO_RESPONSE_CODE);
@@ -84,7 +95,8 @@ function checkCardPatch(string $base, string $key, string $readKey, string $fixt
         }
     };
 
-    $assertCard(checkHttp($base, $readKey, 'GET', $route, $params, 200, 'ok'), $card['sku']);
+    $assertCard(checkHttp($base, $readKey, 'GET', $route, $params, 200, 'ok', etag: $initialTag), $card['sku']);
+    checkKey(is_string($initialTag) && preg_match('/^"[a-f0-9]{64}"$/D', $initialTag), 'Card read did not return a strong ETag.');
     $collection = $params + ['category_id' => $state['catalog_id']];
     $schema = checkHttp($base, $readKey, 'GET', 'pages/schema', $collection, 200, 'ok')['data']['properties'];
     $matches = array_filter($schema, static fn($row) => $row['property_id'] === $address['property_id'] && $row['set_id'] === $address['set_id']);
@@ -95,8 +107,25 @@ function checkCardPatch(string $base, string $key, string $readKey, string $fixt
     $createdId = 0;
     try {
         $fields = ['fields' => [['uid' => 'sku', 'value' => $sku]]];
-        $updated = checkHttp($base, $key, 'PATCH', $route, $params, 200, 'ok', ['properties' => [$keys + $fields]]);
+        $updated = checkHttp($base, $key, 'PATCH', $route, $params, 200, 'ok', ['properties' => [$keys + $fields]], $initialTag, $patchedTag);
+        checkKey(is_string($patchedTag) && $patchedTag !== $initialTag, 'Successful PATCH did not return a new ETag.');
         $assertCard($updated, $sku);
+        $overlap = $payload([['uid' => 'sku', 'value' => 'stale-write']]);
+        checkHttp($base, $key, 'PATCH', $route, $params, 412, 'precondition_failed', $overlap, $initialTag);
+        checkHttp($base, $key, 'PUT', $route, $params, 412, 'precondition_failed', $overlap, $initialTag);
+        checkKey($stored()['sku'] === $sku, 'A stale client overwrote the current field.');
+        $properties = SysClass::getModelObject('admin', 'm_properties');
+        checkKey($properties !== false, 'Property editor unavailable.');
+        $edited = $properties->updatePropertiesValueEntities($address + [
+            'entity_id' => $card['page_id'], 'entity_type' => 'page',
+            'fields' => [['uid' => 'sku', 'type' => 'text', 'value' => 'catalog-edit'],
+                ['uid' => 'attachment', 'type' => 'file', 'value' => $card['attachment']]],
+        ], $state['language']);
+        checkKey($edited->isSuccess(), 'The property editor could not update the fixture.');
+        checkHttp($base, $key, 'PATCH', $route, $params, 412, 'precondition_failed', $overlap, $patchedTag);
+        $assertCard(checkHttp($base, $readKey, 'GET', $route, $params, 200, 'ok', etag: $editedTag), 'catalog-edit');
+        checkKey(is_string($editedTag) && $editedTag !== $patchedTag, 'A model edit did not change the ETag.');
+        $assertCard(checkHttp($base, $key, 'PUT', $route, $params, 200, 'ok', ['properties' => [$keys + $fields]], $editedTag), $sku);
         $search = $collection + $keys + ['field_uid' => 'sku'];
         $found = checkHttp($base, $readKey, 'GET', 'pages', $search + ['value' => $sku], 200, 'ok')['data'];
         checkKey(array_column($found['items'], 'page_id') === [$card['page_id']], 'Exact SKU lookup returned the wrong cards.');

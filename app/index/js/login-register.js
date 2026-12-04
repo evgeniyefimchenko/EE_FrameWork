@@ -1,8 +1,7 @@
 const MODAL_TITLE_SIGN_UP = AppCore.getLangVar('sys.sign_up_text');
 const MODAL_TITLE_LOG_IN = AppCore.getLangVar('sys.log_in');
 const MODAL_TITLE_RESTORE_PASSWORD = AppCore.getLangVar('sys.restore_password');
-const urlParams = AppCore.getUrlVars();
-const urlReturn = urlParams['return'] || '/';
+const requestedReturn = new URLSearchParams(window.location.search).get('return');
 
 /**
  * Анимирует модальное окно в зависимости от типа сообщения: "встряхивание" для ошибки и плавное исчезновение для успеха.
@@ -180,11 +179,16 @@ $(document).ready(function () {
         keyboard: false
     });
     $('#close_button').click(() => {
-        if (urlReturn === '/') {
-            document.location.href = '/';
-        } else {
-            document.location.href = `/${urlReturn}`;
+        let destination = '/';
+        try {
+            const target = new URL(requestedReturn || '/', window.location.origin);
+            if (target.origin === window.location.origin) {
+                destination = target.href;
+            }
+        } catch {
+            destination = '/';
         }
+        document.location.href = destination;
     });
 
     // Скрытие формы
@@ -204,17 +208,18 @@ $(document).ready(function () {
             await shakeOrFadeModal(validationError);
             return false;
         }
-        const formData = $(this).serialize();
-        const urlParams = new URLSearchParams(window.location.search);
-        const returnUrl = urlParams.get('return');
-        await performAjaxRequest('/login', formData, async function (data) {
+        const formData = new URLSearchParams($(this).serialize());
+        if (requestedReturn) {
+            formData.set('return', requestedReturn);
+        }
+        await performAjaxRequest('/login', formData.toString(), async function (data) {
             if (data.error !== "") {
                 await shakeOrFadeModal(data['error']);
             } else {
                 const successMessage = data.message !== "" ? data.message : AppCore.getLangVar('sys.welcome') + '!';
                 await shakeOrFadeModal(successMessage, true);
                 if (data.redirect) {
-                    window.location = returnUrl ? returnUrl : data.redirect;
+                    window.location = data.redirect;
                 }
             }
         });

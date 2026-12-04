@@ -34,7 +34,12 @@ php -r '$c=require $argv[1]; exit($c["ENV_GUARD_RATE_LIMIT_WRITE_COUNT"]===100 &
 port=$(php -r '$s=stream_socket_server("tcp://127.0.0.1:0"); echo parse_url("tcp://".stream_socket_get_name($s,false), PHP_URL_PORT);')
 url="http://127.0.0.1:$port"
 mkdir -p "$work/sessions"
-(cd "$src" && exec php -d "session.save_path=$work/sessions" -S "127.0.0.1:$port" -t "$src" "$src/index.php") >"$work/http.log" 2>&1 &
+cat >"$work/router.php" <<'PHP'
+<?php
+$_GET['route'] ??= trim((string) parse_url($_SERVER['REQUEST_URI'], PHP_URL_PATH), '/') ?: 'index';
+require getcwd() . '/index.php';
+PHP
+(cd "$src" && exec php -d "session.save_path=$work/sessions" -S "127.0.0.1:$port" -t "$src" "$work/router.php") >"$work/http.log" 2>&1 &
 server=$!
 trap 'kill "$server" 2>/dev/null || true' EXIT
 for ((i=0;i<50;i++)); do
@@ -51,6 +56,7 @@ php "$src/tests/payments.php" "--test-root=$src" "--snapshot-state=$payment_stat
 php "$src/tests/project-modules.php" "$src"
 php "$src/inc/cli.php" module:check | jq -e '.errors == [] and .modules["example.release"].enabled' >/dev/null
 php "$src/tests/manager-access.php" "--base-url=$url"
+php "$src/tests/user-workspace.php" "--base-url=$url"
 php "$src/tests/content-fields.php"
 php "$src/tests/content-fields-integration.php" "--test-root=$src"
 php "$src/tests/lifecycle-queue.php" "--test-root=$src"

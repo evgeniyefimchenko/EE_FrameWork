@@ -82,18 +82,20 @@ class ClassMessages {
         return self::getMessagesUser((int) $user_id, false);
     }
 
-    public static function getMessagesUser(int $userId, bool $unreadOnly = false): array {
-        if ($userId <= 0) {
+    public static function getMessagesUser(int $userId, bool $unreadOnly = false, ?int $limit = null): array {
+        if ($userId <= 0 || ($limit !== null && $limit <= 0)) {
             return [];
         }
 
         self::ensureInfrastructure();
         $whereUnread = $unreadOnly ? ' AND read_at IS NULL' : '';
-        $rows = SafeMySQL::gi()->getAll(
+        $db = SafeMySQL::gi();
+        $limitClause = $limit === null ? '' : $db->parse(' LIMIT ?i', $limit);
+        $rows = $db->getAll(
             'SELECT message_id, user_id, author_id, message_text, title, created_at, read_at, status, url, source_type, source_id, payload_json
              FROM ?n
              WHERE user_id = ?i' . $whereUnread . '
-             ORDER BY created_at DESC, message_id DESC',
+             ORDER BY created_at DESC, message_id DESC' . $limitClause,
             Constants::USERS_MESSAGE_TABLE,
             $userId
         );

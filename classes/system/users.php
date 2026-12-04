@@ -404,7 +404,11 @@ class Users {
             $authService->markUserRequiresPasswordSetup($userId, true, $passwordSetupReason !== '' ? $passwordSetupReason : 'admin_created');
         }
         if ($system_id = $this->getUserIdByEmail('dont-answer@' . ENV_SITE_NAME)) {
-            ClassMessages::set_message_user($userId, $system_id, 'Заполните свой профиль <a href="' . ENV_URL_SITE . '/admin/user_edit/id/' . $userId . '">тут</a>', 'info');
+            $profilePath = AccessPolicy::landingPath((int) $payload['user_role']);
+            if ($profilePath === '/admin') {
+                $profilePath = '/admin/user_edit';
+            }
+            ClassMessages::set_message_user($userId, $system_id, 'Заполните свой профиль <a href="' . ENV_URL_SITE . $profilePath . '">в личном кабинете</a>', 'info');
         }
         return (int) $userId;
     }

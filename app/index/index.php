@@ -2,6 +2,7 @@
 // @ee-align 257 | @ee-flow 11>3>8 | @ee-intent route public sign-in and account confirmation
 
 use classes\system\ControllerBase;
+use classes\system\AccessPolicy;
 use classes\system\SysClass;
 use classes\system\Session;
 use classes\system\AuthService;
@@ -38,28 +39,8 @@ class ControllerIndex Extends ControllerBase {
         $this->parameters_layout["meta_copyright"] = ENV_SITE_AUTHOR;
     }
 
-    private function getFrontAuthorizedLandingUrl(int $userRole): string {
-        return match ((int) $userRole) {
-            Constants::ADMIN,
-            Constants::MODERATOR,
-            Constants::SYSTEM => '/admin',
-            Constants::MANAGER => '/manager',
-            default => '/',
-        };
-    }
-
     private function getFrontAuthorizedLandingUrlForUserId(int $userId): string {
-        if ($userId <= 0) {
-            return '/';
-        }
-
-        $userRole = (int) (\classes\plugins\SafeMySQL::gi()->getOne(
-            'SELECT user_role FROM ?n WHERE user_id = ?i LIMIT 1',
-            Constants::USERS_TABLE,
-            $userId
-        ) ?? 0);
-
-        return $this->getFrontAuthorizedLandingUrl($userRole);
+        return AccessPolicy::landingPath($userId > 0 ? (int) SysClass::getUserRoleById($userId) : 0);
     }
 
     private function renderPublicCatalogPayload(array $payload): void {
@@ -239,7 +220,7 @@ class ControllerIndex Extends ControllerBase {
             $this->html = $this->view->read('v_login_form', false);
         } else {
             /* Уже авторизован */
-            SysClass::handleRedirect(200, $this->getFrontAuthorizedLandingUrl((int) ($this->users->data['user_role'] ?? 0)));
+            SysClass::handleRedirect(302, AccessPolicy::returnPath($_GET['return'] ?? null, (int) ($this->users->data['user_role'] ?? 0)));
         }
         /* layouts */
         $loginRegisterJs = $_SERVER['DOCUMENT_ROOT'] . $this->getPathController() . '/js/login-register.js';
@@ -290,7 +271,7 @@ class ControllerIndex Extends ControllerBase {
         if ($status === 'success') {
             $json['error'] = '';
             $json['message'] = $this->lang['sys.welcome'] . '!';
-            $json['redirect'] = $this->getFrontAuthorizedLandingUrlForUserId($authorizedUserId);
+            $json['redirect'] = AccessPolicy::returnPath($_POST['return'] ?? null, (int) SysClass::getUserRoleById($authorizedUserId));
         }
         die(json_encode($json, JSON_UNESCAPED_UNICODE));
     }
@@ -367,7 +348,7 @@ class ControllerIndex Extends ControllerBase {
                     break;
                 case 'registered_active':
                     $json['message'] = $this->lang['sys.welcome'] . '!';
-                    $json['redirect'] = '/admin';
+                    $json['redirect'] = $this->getFrontAuthorizedLandingUrlForUserId((int) ($result['user_id'] ?? 0));
                     break;
                 default:
                     $json['error'] = $this->lang['sys.db_registration_error'];
@@ -425,7 +406,8 @@ class ControllerIndex Extends ControllerBase {
                     ClassMail::sendMail($email, '', 'account_activated');
                 }
             }
-            $this->renderAuthMessagePage($this->lang['sys.authorization'], $this->lang['sys.successfully_activated'], ENV_URL_SITE . '/admin');
+            $this->renderAuthMessagePage($this->lang['sys.authorization'], $this->lang['sys.successfully_activated'],
+                ENV_URL_SITE . $this->getFrontAuthorizedLandingUrlForUserId($userId));
             return;
         }
 
@@ -470,7 +452,8 @@ class ControllerIndex Extends ControllerBase {
                 }
                 $result = $authService->confirmPasswordRecovery($token, $password, true);
                 if (($result['status'] ?? '') === 'password_recovery_completed') {
-                    $this->renderAuthMessagePage($this->lang['sys.restore_password_process'], $this->lang['sys.password_changed_successfully'], ENV_URL_SITE . '/admin');
+                    $this->renderAuthMessagePage($this->lang['sys.restore_password_process'], $this->lang['sys.password_changed_successfully'],
+                        ENV_URL_SITE . $this->getFrontAuthorizedLandingUrlForUserId((int) ($result['user_id'] ?? 0)));
                     return;
                 }
                 $this->renderAuthPasswordForm(
@@ -566,7 +549,8 @@ class ControllerIndex Extends ControllerBase {
             }
             $result = $authService->confirmPasswordSetup($token, $password, true);
             if (($result['status'] ?? '') === 'password_setup_completed') {
-                $this->renderAuthMessagePage($this->lang['sys.password_setup'], $this->lang['sys.password_setup_completed'], ENV_URL_SITE . '/admin');
+                $this->renderAuthMessagePage($this->lang['sys.password_setup'], $this->lang['sys.password_setup_completed'],
+                    ENV_URL_SITE . $this->getFrontAuthorizedLandingUrlForUserId((int) ($result['user_id'] ?? 0)));
                 return;
             }
             $this->renderAuthPasswordForm(
@@ -769,7 +753,8 @@ class ControllerIndex Extends ControllerBase {
             return;
         }
 
-        $returnPath = LegalConsentService::sanitizeReturnPath($_REQUEST['return'] ?? '/admin', '/admin');
+        $role = (int) ($this->users->data['user_role'] ?? 0);
+        $returnPath = AccessPolicy::returnPath($_REQUEST['return'] ?? null, $role);
         if (LegalConsentService::hasRequiredConsents($this->users->data)) {
             SysClass::handleRedirect(302, $returnPath);
             return;
@@ -777,7 +762,7 @@ class ControllerIndex Extends ControllerBase {
 
         if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             $postData = SysClass::ee_cleanArray($_POST);
-            $returnPath = LegalConsentService::sanitizeReturnPath($postData['return'] ?? $returnPath, '/admin');
+            $returnPath = AccessPolicy::returnPath($_POST['return'] ?? $returnPath, $role);
             $missingConsentKeys = LegalConsentService::getMissingRequiredKeys($postData);
             if ($missingConsentKeys === []) {
                 LegalConsentService::updateUserConsents((int) $this->logged_in, $postData, 'required_consents_gate');

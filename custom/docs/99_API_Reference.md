@@ -514,9 +514,11 @@ Redirect и штатный error flow.
 
 Создаёт категорию или страницу и сохраняет переданные `properties` в одной транзакции.
 
-### `$service->updateEntity(string $entityType, int $entityId, array $payload): OperationResult`
+### `$service->updateEntity(string $entityType, int $entityId, array $payload, ?string $ifMatch = null): OperationResult`
 
 Обновляет переданные поля сущности и значения свойств. Для изменения одного поля свойства передай его UID и новое значение. Остальные UID сохранят свои значения.
+
+Параметр `ifMatch` принимает `ETag` карточки. Проверка и запись проходят в одной транзакции. При несовпадении результат содержит `precondition_failed`, HTTP API отвечает 412.
 
 ### `$service->getEntitySchema(string $entityType, int $contextId, string $languageCode = ''): OperationResult`
 

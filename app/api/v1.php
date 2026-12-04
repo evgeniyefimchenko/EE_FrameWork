@@ -3,6 +3,7 @@
 use classes\system\ApiKeyService;
 use classes\system\Constants;
 use classes\system\ContentApiService;
+use classes\system\ContentEntityTag;
 use classes\system\ControllerBase;
 use classes\system\Logger;
 use classes\system\SysClass;
@@ -105,6 +106,7 @@ final class ControllerV1 extends ControllerBase {
             return;
         }
         $payload = $this->readJsonPayload();
+        $ifMatch = $_SERVER['HTTP_IF_MATCH'] ?? null;
         if (isset($_GET['language_code'])) {
             $payload['language_code'] ??= $payload[$entityType]['language_code'] ?? $payload['entity']['language_code'] ?? (string) $_GET['language_code'];
         }
@@ -115,7 +117,16 @@ final class ControllerV1 extends ControllerBase {
                 return;
             }
             $result = $service->getEntity($entityType, $entityId, (string) ($_GET['language_code'] ?? ''));
+            if ($ifMatch !== null && $result->getCode() === 'entity_not_found') {
+                $result = ContentEntityTag::failed();
+            }
             if ($result->isSuccess()) {
+                $etag = ContentEntityTag::forData($result->getData());
+                if ($ifMatch !== null && !ContentEntityTag::matches($ifMatch, $etag)) {
+                    $this->respondOperationResult(ContentEntityTag::failed());
+                    return;
+                }
+                header('ETag: ' . $etag);
                 $this->logApiAudit('entity_read', $auth, $entityType, $method, $entityId, [
                     'language_code' => (string) ($_GET['language_code'] ?? ''),
                 ]);
@@ -141,8 +152,12 @@ final class ControllerV1 extends ControllerBase {
                 $this->respondJsonError('Entity ID is required.', 'missing_entity_id', 422);
                 return;
             }
-            $result = $service->updateEntity($entityType, $entityId, $payload);
+            $result = $service->updateEntity($entityType, $entityId, $payload, $ifMatch);
             if ($result->isSuccess()) {
+                // PUT requests carry partial input that is normalized before it is stored (RFC 9110, 9.3.4).
+                if ($method === 'PATCH') {
+                    header('ETag: ' . ContentEntityTag::forData($result->getData()));
+                }
                 $this->logApiAudit('entity_updated', $auth, $entityType, $method, $entityId, [
                     'payload_keys' => array_keys($payload),
                 ]);
@@ -371,7 +386,11 @@ final class ControllerV1 extends ControllerBase {
             return;
         }
 
-        $status = in_array($result->getCode(), ['entity_not_found', 'schema_context_not_found'], true) ? 404 : $failureStatus;
+        $status = match ($result->getCode()) {
+            'entity_not_found', 'schema_context_not_found' => 404,
+            'precondition_failed' => 412,
+            default => $failureStatus,
+        };
         $this->respondJson([
             'success' => false,
             'error' => $result->getMessage('Operation failed.'),
