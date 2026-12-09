@@ -2,6 +2,10 @@
 
 <!-- @ee-align 257 | @ee-flow 11>3>8 | @ee-intent reuse existing data structures and preserve values -->
 
+## Установка
+
+Для чистой установки начни с [инструкции установки для ИИ-агента](custom/docs/AgentInstall.md). До записи проверь целевой каталог, базу данных и результат `php inc/cli.php install:status`.
+
 ## Навыки EE_FrameWork
 
 Открой навык по текущей задаче. Эти файлы можно читать напрямую в любом агенте с доступом к репозиторию.
