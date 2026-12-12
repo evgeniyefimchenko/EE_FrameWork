@@ -1,5 +1,9 @@
 # Changelog
 
+## v6.2.1 - 2026-12-12
+
+- Fixed cross-references in the GitHub documentation. The built-in documentation resolves the same Markdown links to its local routes.
+
 ## v6.2.0 - 2026-12-12
 
 <!-- @ee-align 257 | @ee-flow 11>3>8 -->

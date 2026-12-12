@@ -62,6 +62,11 @@ php "$src/inc/cli.php" module:check | jq -e '.errors == [] and .modules["example
 php "$src/tests/manager-access.php" "--base-url=$url"
 php "$src/tests/user-workspace.php" "--base-url=$url"
 php "$src/tests/content-fields.php"
+php "$src/tests/docs-links.php"
+curl --noproxy '*' -fsS "$url/docs/localization" >"$work/docs-localization.html"
+grep -q 'href="/docs/server-setup">Правила веб-сервера</a>' "$work/docs-localization.html"
+curl --noproxy '*' -fsS "$url/docs/server-setup" >"$work/docs-server-setup.html"
+grep -q 'href="/docs/server-setup"' "$work/docs-server-setup.html"
 php "$src/tests/localization.php" "$work" --scale
 php "$src/inc/cli.php" lang:check | jq -e 'all(.issues[]; .type != "client_key_missing")' >/dev/null
 php "$src/inc/cli.php" lang:rebuild --lang=RU --package=auth | jq -e '.assets.RU.auth | startswith("auth.")' >/dev/null

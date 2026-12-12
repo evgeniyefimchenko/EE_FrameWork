@@ -91,7 +91,7 @@ php -S 127.0.0.1:8080 -t .
 - в окружении не осталось старых route/html cache после переноса проекта;
 - системный CLI поднимается без fatal через `php inc/cli.php help`.
 
-Начните с чистой установки. Установщик создаёт `inc/configuration.php`, разворачивает таблицы и показывает команду для cron. [Установщик проекта](/docs/installer)
+Начните с чистой установки. Установщик создаёт `inc/configuration.php`, разворачивает таблицы и показывает команду для cron. [Установщик проекта](15_Installer.md)
 
 ## Первый контроллер
 
@@ -171,10 +171,10 @@ class ControllerHello extends ControllerBase {
 3. `logs/` создаётся и writable.
 4. `cache/` writable.
 5. `php inc/cli.php ops:health-check` завершается с кодом 0.
-6. Если добавили декларацию модуля, `php inc/cli.php module:check` возвращает пустой список ошибок. [Проектные модули](/docs/project-modules)
+6. Если добавили декларацию модуля, `php inc/cli.php module:check` возвращает пустой список ошибок. [Проектные модули](18_ProjectModules.md)
 
 Если не сработало:
 
-- идите в [Отладка](/docs/debug);
+- идите в [Отладка](08_Debug.md);
 - проверьте `error.php`, `logs/` и серверные логи PHP.
 - проверьте, что системный CLI тоже поднимается через `php inc/cli.php help`.

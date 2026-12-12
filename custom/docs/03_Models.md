@@ -194,4 +194,4 @@ $ok = SafeMySQL::gi()->query('UPDATE ?n SET ?u WHERE page_id = ?i', Constants::P
 - сохранение свойств в `ModelProperties`;
 - import-путь в `WordpressImporter`;
 - единый контракт результата в `OperationResult`;
-- [Контентная модель и сущности](/docs/content-model).
+- [Контентная модель и сущности](09_ContentModel.md).

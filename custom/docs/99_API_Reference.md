@@ -610,12 +610,12 @@ if ($result->isSuccess()) {
 
 Если вы ищете не сигнатуру, а способ применения, возвращайтесь в тематические разделы:
 
-- [Models](/docs/models)
-- [Views](/docs/views)
-- [Hooks](/docs/hooks)
-- [Auth](/docs/auth)
-- [Cache](/docs/cache)
-- [Debug](/docs/debug)
+- [Models](03_Models.md)
+- [Views](04_Views.md)
+- [Hooks](05_Hooks.md)
+- [Auth](06_Auth.md)
+- [Cache](07_Cache.md)
+- [Debug](08_Debug.md)
 ## Локализация
 
 | Метод | Результат |
@@ -626,4 +626,4 @@ if ($result->isSuccess()) {
 | `Lang::init($code)`, `Lang::getAll()` | Плоский массив для существующих PHP-вызовов |
 | `ControllerBase::renderClientTranslations($language, $packages)` | HTML для подключения разрешённых пакетов в макете |
 
-[Полный контракт](/docs/localization).
+[Полный контракт](19_Localization.md).

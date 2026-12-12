@@ -13,28 +13,28 @@ EE_FrameWork — это PHP-фреймворк с явным front controller, M
 
 Если вы открыли проект впервые, идите по порядку:
 
-1. [Быстрый старт](/docs/quick-start)
-2. [Установщик проекта](/docs/installer)
-3. [Настройка веб-сервера](/docs/server-setup)
-4. [Архитектура](/docs/architecture)
-5. [Маршрутизация](/docs/routing)
-6. [Модели](/docs/models)
-7. [Контентная модель](/docs/content-model)
-8. [Views и Layouts](/docs/views)
-9. [Hooks и custom-слой](/docs/hooks)
-10. [ИИ-настройки](/docs/ai-settings)
-11. [Импорт структуры](/docs/imports)
-12. [Auth и доступ](/docs/auth)
-13. [Кэширование](/docs/cache)
-14. [Cron-агенты и scheduler](/docs/cron-agents)
-15. [Резервное копирование](/docs/backup)
-16. [Отладка](/docs/debug)
-17. [Security и production hardening](/docs/security)
-18. [API Reference](/docs/api-reference)
-19. [Content API v1](/docs/catalog-api)
-20. [Приём оплаты](/docs/payments)
-21. [Проектные модули](/docs/project-modules)
-22. [Локализация интерфейса и контента](/docs/localization)
+1. [Быстрый старт](00_QuickStart.md)
+2. [Установщик проекта](15_Installer.md)
+3. [Настройка веб-сервера](ServerSetup.md)
+4. [Архитектура](01_Architecture.md)
+5. [Маршрутизация](02_Routing.md)
+6. [Модели](03_Models.md)
+7. [Контентная модель](09_ContentModel.md)
+8. [Views и Layouts](04_Views.md)
+9. [Hooks и custom-слой](05_Hooks.md)
+10. [ИИ-настройки](16_AiSettings.md)
+11. [Импорт структуры](10_Imports.md)
+12. [Auth и доступ](06_Auth.md)
+13. [Кэширование](07_Cache.md)
+14. [Cron-агенты и scheduler](11_CronAgents.md)
+15. [Резервное копирование](12_Backup.md)
+16. [Отладка](08_Debug.md)
+17. [Security и production hardening](14_Security.md)
+18. [API Reference](99_API_Reference.md)
+19. [Content API v1](13_CatalogApi.md)
+20. [Приём оплаты](17_Payments.md)
+21. [Проектные модули](18_ProjectModules.md)
+22. [Локализация интерфейса и контента](19_Localization.md)
 
 ## Что важно понять про EE_FrameWork сразу
 
@@ -96,7 +96,7 @@ EE_FrameWork — это PHP-фреймворк с явным front controller, M
 
 ## Когда идти в API Reference
 
-Идите в [API Reference](/docs/api-reference), когда:
+Идите в [API Reference](99_API_Reference.md), когда:
 
 - вы уже поняли общий поток запроса;
 - вам нужен конкретный метод `View`, `Hook`, `Users`, `CacheManager` или `Logger`;

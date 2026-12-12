@@ -4,6 +4,8 @@ namespace custom\docs;
 
 class ProjectDocsRepository {
 
+    private ?array $documentRoutes = null;
+
     public function getManifestPath(): string {
         return ENV_CUSTOM_PATH . 'docs' . ENV_DIRSEP . 'manifest.json';
     }
@@ -251,6 +253,10 @@ class ProjectDocsRepository {
 
     private function sanitizeUrl(string $url): string {
         $url = trim($url);
+        if (preg_match('~\A(?:\./)?([a-z0-9_-]+\.(?:md|markdown))(?:(#[^\s]+))?\z~i', $url, $parts)) {
+            $route = $this->routeForDocument($parts[1]);
+            return $route === null ? '#' : $route . ($parts[2] ?? '');
+        }
         if ($url === '') {
             return '#';
         }
@@ -260,8 +266,31 @@ class ProjectDocsRepository {
         return '#';
     }
 
+    private function routeForDocument(string $fileName): ?string {
+        if ($this->documentRoutes === null) {
+            $this->documentRoutes = [];
+            $manifest = $this->loadManifest();
+            if ($manifest === []) {
+                foreach (glob($this->getDocsDirectory() . '*.md') ?: [] as $file) {
+                    $slug = strtolower(pathinfo($file, PATHINFO_FILENAME));
+                    $this->documentRoutes[basename($file)] = '/docs/' . rawurlencode(trim($slug, '-_'));
+                }
+            }
+            foreach ($manifest['groups'] ?? [] as $group) {
+                foreach ($group['items'] ?? [] as $item) {
+                    $file = $item['file'] ?? '';
+                    $slug = $item['slug'] ?? '';
+                    if (is_string($file) && is_string($slug) && preg_match('~\A[a-z0-9][a-z0-9_-]*\z~', $slug)) {
+                        $this->documentRoutes[$file] ??= '/docs/' . rawurlencode($slug);
+                    }
+                }
+            }
+        }
+        return $this->documentRoutes[$fileName] ?? null;
+    }
+
     private function slugify(string $value): string {
-        $value = strtolower(trim($value));
+        $value = mb_strtolower(trim($value), 'UTF-8');
         $value = preg_replace('~[^a-z0-9а-яё\\-_]+~ui', '-', $value) ?? '';
         $value = trim($value, '-_');
         return $value !== '' ? $value : 'section';
