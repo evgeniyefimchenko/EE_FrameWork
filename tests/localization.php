@@ -28,7 +28,7 @@ function checkLocalization(bool $condition, string $reason): void {
         throw new RuntimeException($reason);
     }
 }
-foreach (['Lang', 'LocalizationRegistry', 'ClientLocalization', 'LocalizationDiagnostics', 'Constants', 'AccessPolicy'] as $class) {
+foreach (['Lang', 'LocalizationRegistry', 'ClientLocalization', 'LocalizationDiagnostics', 'constants', 'AccessPolicy'] as $class) {
     require __DIR__ . '/../classes/system/' . $class . '.php';
 }
 mkdir($root . 'inc/langs', 0775, true);
