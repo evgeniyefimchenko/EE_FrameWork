@@ -76,7 +76,12 @@ const AppCore = (function () {
 
         // Возвращает языковую переменную
         getLangVar: function (key) {
-            return window.LANG_VARS?.[key] || `Key ${key} not found in LANG_VARS`;
+            return Object.hasOwn(window.LANG_VARS ?? {}, key) ? window.LANG_VARS[key] : '';
+        },
+
+        escapeHtml: function (value) {
+            const entities = { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' };
+            return String(value ?? '').replace(/[&<>"']/g, (character) => entities[character]);
         },
 
         getCurrentLang: function () {

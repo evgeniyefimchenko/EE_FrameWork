@@ -20,7 +20,7 @@ function shakeOrFadeModal(message, isSuccess = false) {
             feedback
                 .addClass(isSuccess ? 'is-success' : 'is-error')
                 .addClass('is-visible')
-                .html(message);
+                .text(message);
         }
 
         if (isSuccess) {
@@ -41,7 +41,7 @@ function shakeOrFadeModal(message, isSuccess = false) {
  * @param {string} contentClassToShow Класс контента для отображения.
  */
 function showModalWithContent(title, contentClassToShow) {
-    $('.modal-title').html(title);
+    $('.modal-title').text(title);
     $('.loginBox, .login-footer, .registerBox, .register-footer, .PasswordRecoveryBox, .recovery-footer').hide();
     $(contentClassToShow).show();
     $('#auth-feedback').removeClass('is-success is-error is-visible').empty();
@@ -279,7 +279,7 @@ $(document).ready(function () {
             $('.fa-star').removeClass('fa-star').addClass('fa-star-o');
             $('.badge').hide();
         }
-        if ($('.modal-title').html() === MODAL_TITLE_SIGN_UP) {
+        if ($('.modal-title').text() === MODAL_TITLE_SIGN_UP) {
             registrationFlag = true;
         }
     }

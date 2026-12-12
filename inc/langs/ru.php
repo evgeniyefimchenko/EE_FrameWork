@@ -113,6 +113,7 @@ $lang['sys.password_setup_intro'] = 'Задайте новый пароль дл
 $lang['sys.password_setup_completed'] = 'Пароль успешно назначен. Сейчас вы будете перенаправлены.';
 $lang['sys.password_setup_reason'] = 'Причина назначения пароля';
 $lang['sys.password_too_short'] = 'Пароль должен содержать не менее 5 символов.';
+$lang['sys.empty_field'] = 'Пустое поле.';
 $lang['sys.password_changed_successfully'] = 'Пароль успешно изменён. Сейчас вы будете перенаправлены.';
 $lang['sys.set_new_password'] = 'Введите новый пароль для завершения операции.';
 $lang['sys.save_password'] = 'Сохранить пароль';

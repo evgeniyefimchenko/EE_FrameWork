@@ -526,6 +526,7 @@ trait PropertiesTrait {
         $this->parameters_layout["layout_content"] = $this->html;
         $this->parameters_layout["layout"] = 'dashboard';
         $this->parameters_layout["add_script"] .= '<script src="' . $this->getPathController() . '/js/edit_property.js" type="text/javascript" /></script>';
+        $this->parameters_layout['lang_packages'][] = 'properties';
         $this->parameters_layout["add_script"] .= '<script src="' . $this->getPathController() . '/js/func_properties.js" type="text/javascript" /></script>';
         $this->parameters_layout["title"] = (string) ($this->lang['sys.property_edit'] ?? 'Edit property');
         $this->showLayout($this->parameters_layout);

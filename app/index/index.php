@@ -227,6 +227,7 @@ class ControllerIndex Extends ControllerBase {
         $loginRegisterJsVersion = is_file($loginRegisterJs) ? (string) filemtime($loginRegisterJs) : (string) time();
         $loginRegisterCss = $_SERVER['DOCUMENT_ROOT'] . $this->getPathController() . '/css/login-register.css';
         $loginRegisterCssVersion = is_file($loginRegisterCss) ? (string) filemtime($loginRegisterCss) : (string) time();
+        $this->parameters_layout['lang_packages'][] = 'auth';
         $this->parameters_layout["add_script"] .= '<script src="' . $this->getPathController() . '/js/login-register.js?v=' . $loginRegisterJsVersion . '" type="text/javascript"></script>';
         $this->parameters_layout["add_script"] .= '<script>$(document).ready(function () { if (typeof openLoginModal === "function") { openLoginModal(); } });</script>';
         $this->parameters_layout["add_style"] .= '<link rel="stylesheet" type="text/css" href="' . $this->getPathController() . '/css/login-register.css?v=' . $loginRegisterCssVersion . '"/>';

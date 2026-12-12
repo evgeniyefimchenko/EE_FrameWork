@@ -32,7 +32,7 @@ actions = {
                 function (data) {
                     if (typeof data.error !== 'undefined') {
                         console.log('error', data);
-                        actions.showNotification(AppCore.getLangVar('sys.data_read_error') + ' ' + data.error, 'danger');
+                        actions.showNotification(AppCore.escapeHtml(AppCore.getLangVar('sys.data_read_error') + ' ' + data.error), 'danger');
                     } else {
                         if (Array.isArray(data.notifications) && data.notifications.length) {
                             data.notifications.forEach(function (notification) {
@@ -50,7 +50,7 @@ actions = {
     },
     saveOptionsUser: function (data) {
         data.update = 1;
-        let notify = actions.showNotification(AppCore.getLangVar('sys.data_being_saved'), 'primary');
+        let notify = actions.showNotification(AppCore.escapeHtml(AppCore.getLangVar('sys.data_being_saved')), 'primary');
         AppCore.sendAjaxRequest(
                 '/admin/ajax_admin',
                 data,
@@ -59,9 +59,9 @@ actions = {
                 function (data) {
                     if (typeof data.error !== 'undefined') {
                         console.log('error', data);
-                        actions.showNotification(AppCore.getLangVar('sys.data_update_error'), 'danger');
+                        actions.showNotification(AppCore.escapeHtml(AppCore.getLangVar('sys.data_update_error')), 'danger');
                     } else {
-                        actions.showNotification(AppCore.getLangVar('sys.personal_data_updated'), 'primary');
+                        actions.showNotification(AppCore.escapeHtml(AppCore.getLangVar('sys.personal_data_updated')), 'primary');
                     }
                 },
                 function (jqXHR, textStatus, errorThrown) {
@@ -144,7 +144,7 @@ $(document).ready(function () {
         $button.prop('disabled', true);
         $target
             .removeClass('d-none')
-            .html('<div class="small text-muted">' + loadingText + '</div>');
+            .html('<div class="small text-muted">' + AppCore.escapeHtml(loadingText) + '</div>');
 
         AppCore.sendAjaxRequest(
             requestUrl,
@@ -159,11 +159,11 @@ $(document).ready(function () {
                     return;
                 }
 
-                $target.html('<div class="alert alert-danger mb-0">' + errorText + '</div>');
+                $target.html('<div class="alert alert-danger mb-0">' + AppCore.escapeHtml(errorText) + '</div>');
                 $button.prop('disabled', false);
             },
             function () {
-                $target.html('<div class="alert alert-danger mb-0">' + errorText + '</div>');
+                $target.html('<div class="alert alert-danger mb-0">' + AppCore.escapeHtml(errorText) + '</div>');
                 $button.prop('disabled', false);
             }
         );

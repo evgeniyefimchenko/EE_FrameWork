@@ -27,6 +27,9 @@ RewriteBase /
 
 # @ee-align 257 | @ee-flow 11>3>8
 RewriteRule ^(uploads/tmp|backups|agent_temp|tests)(/|$) - [F,L,NC]
+RewriteCond %{REQUEST_URI} !^/uploads/runtime/lang/public/[A-Z0-9_-]+/[a-z][a-z0-9_-]*\.[a-f0-9]{64}\.js$
+RewriteRule ^uploads/runtime/lang(/|$) - [F,L,NC]
+RewriteRule ^custom/(localization\.php|langs|modules/[^/]+/langs)(/|$) - [F,L,NC]
 
 # Разрешить доступ к /classes/system/js и /classes/system/css
 RewriteCond %{REQUEST_URI} !^/classes/system/js/.*$

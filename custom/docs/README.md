@@ -34,6 +34,7 @@ EE_FrameWork — это PHP-фреймворк с явным front controller, M
 19. [Content API v1](/docs/catalog-api)
 20. [Приём оплаты](/docs/payments)
 21. [Проектные модули](/docs/project-modules)
+22. [Локализация интерфейса и контента](/docs/localization)
 
 ## Что важно понять про EE_FrameWork сразу
 

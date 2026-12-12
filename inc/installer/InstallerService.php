@@ -438,6 +438,7 @@ class EEInstallerService {
 
         require_once $this->path('inc/bootstrap.php');
         ee_bootstrap_runtime();
+        \classes\system\ClientLocalization::rebuild();
         \classes\system\SysClass::installProjectSchema();
     }
 

@@ -10,7 +10,6 @@
 $documentLangCode = ee_get_current_lang_code();
 $documentLang = ee_get_lang_html_attr($documentLangCode);
 $documentLocale = ee_get_lang_locale($documentLangCode);
-$langBundleUrl = ee_get_lang_bundle_url($documentLangCode);
 $currentCanonical = trim((string) ($canonical_href ?? ENV_URL_SITE));
 $currentCanonical = $currentCanonical !== '' ? $currentCanonical : ENV_URL_SITE;
 $alternateHreflang = is_array($alternate_hreflang ?? null) ? $alternate_hreflang : [];
@@ -107,8 +106,8 @@ $meta_copyright = $meta_copyright ?? ENV_SITE_AUTHOR;
             <script src="https://cdn.jsdelivr.net/npm/bootstrap@5.3.3/dist/js/bootstrap.bundle.min.js" type="text/javascript"></script>
         <?php } ?>
         <!-- core -->
-        <script src="<?= htmlspecialchars($langBundleUrl, ENT_QUOTES, 'UTF-8') ?>" type="text/javascript"></script>
-        <script src="<?= ENV_URL_SITE ?>/assets/js/core.js" type="text/javascript"></script>
+        <?= $this->renderClientTranslations($documentLangCode) ?>
+        <script src="<?= ENV_URL_SITE ?>/assets/js/core.js?v=<?= rawurlencode((string) ENV_VERSION_CORE) ?>" type="text/javascript"></script>
         <!-- end of non-relocatable JS scripts -->
         <!-- Добавленные скрипты из контроллера -->
         <?= $add_script ?>

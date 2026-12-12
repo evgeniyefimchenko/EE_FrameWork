@@ -123,8 +123,9 @@ final class ContentApiService {
         $valuesColumn = '';
         $batch = $limit;
         if ($filter !== []) {
-            if (!is_string($filter['field_uid'] ?? null) || !is_string($filter['value'] ?? null)) {
-                return OperationResult::validation('An exact filter requires field_uid and a string value.');
+            $filterByValue = array_key_exists('value', $filter);
+            if (!is_string($filter['field_uid'] ?? null) || ($filterByValue && !is_string($filter['value']))) {
+                return OperationResult::validation('A field selection requires field_uid. An exact filter also requires a string value.');
             }
             $definitions = $this->buildPropertiesPayload($entityType, $type->getData()['type_id'], $language);
             $resolved = $this->resolvePropertyAddress($filter, $definitions);
@@ -136,12 +137,12 @@ final class ContentApiService {
             $field = $position === false ? [] : $property['fields'][$position];
             if (!$field || !empty($field['multiple']) || !empty($field['repeatable_property'])
                 || !in_array($field['type'], ['text', 'number', 'date', 'time', 'datetime-local', 'hidden', 'email', 'phone', 'textarea'], true)) {
-                return OperationResult::validation('An exact filter requires a scalar field assigned to this context.', ['field_uid' => $filter['field_uid']]);
+                return OperationResult::validation('Select a scalar field assigned to this context.', ['field_uid' => $filter['field_uid']]);
             }
             $join = $db->parse(' LEFT JOIN ?n v ON v.entity_id = e.?n AND v.entity_type = ?s AND v.language_code = e.language_code
                 AND v.set_id = ?i AND v.property_id = ?i', Constants::PROPERTY_VALUES_TABLE, $id, $entityType, $property['set_id'], $property['property_id']);
             $valuesColumn = ', v.property_values';
-            $batch = 256;
+            $batch = $filterByValue ? 256 : $limit;
         }
         $rows = $db->getAll("SELECT e.?n, e.title, e.status$valuesColumn FROM ?n e$join
             WHERE e.?n = ?i AND e.language_code = ?s AND e.?n > ?i ORDER BY e.?n LIMIT ?i",
@@ -154,13 +155,17 @@ final class ContentApiService {
                 break;
             }
             $after = (int) $row[$id];
+            $item = [$id => $after, $contextField => $context, 'language_code' => $language, 'title' => $row['title'], 'status' => $row['status']];
             if ($filter !== []) {
                 $value = PropertyFieldContract::readScalarFieldValue($field, $position, $row['property_values']);
-                if ($value !== $filter['value']) {
+                if ($filterByValue && $value !== $filter['value']) {
                     continue;
                 }
+                if (!$filterByValue) {
+                    $item['field_value'] = $value;
+                }
             }
-            $items[] = [$id => $after, $contextField => $context, 'language_code' => $language, 'title' => $row['title'], 'status' => $row['status']];
+            $items[] = $item;
         }
         return OperationResult::success(['items' => $items, 'next_after_id' => $next]);
     }

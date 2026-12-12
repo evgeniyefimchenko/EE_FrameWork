@@ -276,6 +276,7 @@ trait ImportTrait {
         $this->parameters_layout['title'] = $job_id > 0
             ? 'Редактирование профиля импорта'
             : 'Новый профиль импорта';
+        $this->parameters_layout['lang_packages'][] = 'imports';
         $this->parameters_layout['add_script'] .=
             '<script src="' . $this->getPathController() . '/js/import_wp.js" type="text/javascript" /></script>';
         $this->showLayout($this->parameters_layout);

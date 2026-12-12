@@ -616,3 +616,14 @@ if ($result->isSuccess()) {
 - [Auth](/docs/auth)
 - [Cache](/docs/cache)
 - [Debug](/docs/debug)
+## Локализация
+
+| Метод | Результат |
+|---|---|
+| `Lang::get($key, $default)` | Значение текущего языка, резервного языка или переданный запасной вариант |
+| `Lang::load($namespace)` | Словарь пространства текущего языка |
+| `Lang::getByPrefix($prefix)` | Строки текущего языка с указанным префиксом |
+| `Lang::init($code)`, `Lang::getAll()` | Плоский массив для существующих PHP-вызовов |
+| `ControllerBase::renderClientTranslations($language, $packages)` | HTML для подключения разрешённых пакетов в макете |
+
+[Полный контракт](/docs/localization).

@@ -270,7 +270,6 @@ abstract class ControllerBase {
         $this->lang = Lang::init($langCode);
         $langCode = Lang::getCurrentLangCode() ?: $langCode;
         Session::set('lang', $langCode);
-        SysClass::checkLangVars($langCode, $this->lang);
         $this->view->set('lang', $this->lang);
         $this->users->lang = $this->lang;
     }
@@ -294,7 +293,6 @@ abstract class ControllerBase {
         $this->lang = Lang::init($langCode);
         $langCode = Lang::getCurrentLangCode() ?: $langCode;
         Session::set('lang', $langCode);
-        SysClass::checkLangVars($langCode, $this->lang);
         $this->view->set('lang', $this->lang, true);
         $this->users->lang = $this->lang;
 
@@ -500,6 +498,15 @@ abstract class ControllerBase {
         if (!isset($this->models[$model]) || $reload) {
             $this->models[$model] = new $className($arg);
         }
+    }
+
+    protected function renderClientTranslations(string $language, array $packages = []): string {
+        return ClientLocalization::render(
+            $language,
+            array_merge($packages, $this->parameters_layout['lang_packages'] ?? []),
+            !empty($this->logged_in),
+            (int) ($this->users->data['user_role'] ?? 0)
+        );
     }
 
     /**

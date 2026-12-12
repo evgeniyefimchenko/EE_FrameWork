@@ -3,7 +3,6 @@
 $documentLangCode = ee_get_current_lang_code();
 $documentLang = ee_get_lang_html_attr($documentLangCode);
 $documentLocale = ee_get_lang_locale($documentLangCode);
-$langBundleUrl = ee_get_lang_bundle_url($documentLangCode);
 $adminCssVersion = (string) (@filemtime(ENV_SITE_PATH . 'app/admin/css/index.css') ?: time());
 $dashboardJsVersion = (string) (@filemtime(ENV_SITE_PATH . 'app/admin/js/dashboard.js') ?: time());
 $currentCanonical = trim((string) ($canonical_href ?? ENV_URL_SITE));
@@ -109,8 +108,8 @@ $alternateHreflang = is_array($alternate_hreflang ?? null) ? $alternate_hreflang
         <?php } ?>
         <script src="<?= ENV_URL_SITE ?>/assets/js/plugins/notify.js" type="text/javascript"></script>
         <!-- core -->
-        <script src="<?= htmlspecialchars($langBundleUrl, ENT_QUOTES, 'UTF-8') ?>" type="text/javascript"></script>
-        <script src="<?= ENV_URL_SITE ?>/assets/js/core.js" type="text/javascript"></script>
+        <?= $this->renderClientTranslations($documentLangCode, ['dashboard']) ?>
+        <script src="<?= ENV_URL_SITE ?>/assets/js/core.js?v=<?= rawurlencode((string) ENV_VERSION_CORE) ?>" type="text/javascript"></script>
         <script src="<?= ENV_URL_SITE ?>/app/admin/js/dashboard.js?v=<?= htmlspecialchars($dashboardJsVersion, ENT_QUOTES, 'UTF-8') ?>" type="text/javascript"></script>
 
         <!-- end of non-relocatable JS scripts -->

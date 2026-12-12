@@ -1,4 +1,5 @@
 $(document).ready(function () {
+    const translatedHtml = (key) => AppCore.escapeHtml(AppCore.getLangVar(key));
 
     var nameSuffix = '';
     if (window.location.href.includes('/edit_property/')) {
@@ -148,7 +149,7 @@ $(document).ready(function () {
             var $defaultElement = $('[name="' + newName + '"]');
             var $parentContent = $(this).closest('.property_content'); // Ищем родительский контейнер
             if ($defaultElement.length && !$parentContent.find('a[data-' + nameSuffix + '-name="' + newName + '"]').length) {
-                $parentContent.append('<a href="#" class="add-element" data-' + nameSuffix + '-name="' + newName + '">' + AppCore.getLangVar('sys.add') + '</a>');
+                $parentContent.append('<a href="#" class="add-element" data-' + nameSuffix + '-name="' + newName + '">' + translatedHtml('sys.add') + '</a>');
             }
             // Добавляем кнопку удаления для всех элементов после первого
             $parentContent.find('.field_container').each(function (index) {
@@ -260,18 +261,18 @@ function createModal(selectId) {
             <div class="modal-dialog">
                 <div class="modal-content">
                     <div class="modal-header">
-                        <h5 class="modal-title">` + AppCore.getLangVar('sys.add') + `</h5>
+                        <h5 class="modal-title">` + translatedHtml('sys.add') + `</h5>
                         <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button>
                     </div>
                     <div class="modal-body">
                         <div id="options-container">
                             <!-- Здесь будут поля для ввода опций -->
                         </div>
-                        <button class="btn btn-success mt-2" id="addOptionField" type="button">` + AppCore.getLangVar('sys.add') + `</button>
+                        <button class="btn btn-success mt-2" id="addOptionField" type="button">` + translatedHtml('sys.add') + `</button>
                     </div>
                     <div class="modal-footer">
-                        <button type="button" class="btn btn-primary" id="saveOptions" data-select-id="${selectId}">` + AppCore.getLangVar('sys.insert') + `</button>
-                        <button type="button" class="btn btn-secondary" data-bs-dismiss="modal">` + AppCore.getLangVar('sys.cancel') + `</button>                        
+                        <button type="button" class="btn btn-primary" id="saveOptions" data-select-id="${selectId}">` + translatedHtml('sys.insert') + `</button>
+                        <button type="button" class="btn btn-secondary" data-bs-dismiss="modal">` + translatedHtml('sys.cancel') + `</button>
                     </div>
                 </div>
             </div>
@@ -323,19 +324,19 @@ function addOptionField(key = '', value = '', isDefault = false) {
     var rand = Date.now();
     var fieldHtml = `
         <div class="option-field mb-2 d-flex align-items-center">
-            <label for="keyInput${rand}" class="me-2">` + AppCore.getLangVar('sys.name') + `:</label>
-            <input type="text" id="keyInput${rand}" class="form-control key me-2" placeholder="` + AppCore.getLangVar('sys.name') + `" value="${value}">
+            <label for="keyInput${rand}" class="me-2">` + translatedHtml('sys.name') + `:</label>
+            <input type="text" id="keyInput${rand}" class="form-control key me-2" placeholder="` + translatedHtml('sys.name') + `" value="${value}">
             
-            <label for="valueInput${rand}" class="me-2">` + AppCore.getLangVar('sys.value') + `:</label>
-            <input type="text" id="valueInput${rand}" class="form-control value me-2" placeholder="` + AppCore.getLangVar('sys.value') + `" value="${key}">
+            <label for="valueInput${rand}" class="me-2">` + translatedHtml('sys.value') + `:</label>
+            <input type="text" id="valueInput${rand}" class="form-control value me-2" placeholder="` + translatedHtml('sys.value') + `" value="${key}">
             
             <!-- Чекбокс "По умолчанию" -->
             <div class="form-check me-2">
                 <input class="form-check-input is-default" type="checkbox" id="defaultInput${rand}" ${isDefault ? 'checked' : ''}>
-                <label class="form-check-label" for="defaultInput${rand}">` + AppCore.getLangVar('sys.default') + `</label>
+                <label class="form-check-label" for="defaultInput${rand}">` + translatedHtml('sys.default') + `</label>
             </div>
             
-            <button class="btn btn-danger ms-2 removeOptionField" type="button">` + AppCore.getLangVar('sys.delete') + `</button>
+            <button class="btn btn-danger ms-2 removeOptionField" type="button">` + translatedHtml('sys.delete') + `</button>
         </div>`;
     $('#options-container').append(fieldHtml);
 }

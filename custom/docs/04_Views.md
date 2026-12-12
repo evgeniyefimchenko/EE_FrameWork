@@ -140,3 +140,6 @@ $this->parameters_layout['add_script'] .= '<script src="' . $this->getPathContro
 4. View только рендерит этот payload.
 
 Это важный ориентир для будущего фронта: публичный шаблон должен получать уже нормализованные domain-данные, а не разбирать `property_values` самостоятельно.
+## Переводы в шаблонах
+
+Используйте `Lang::get()` для модульных ключей. Пакеты из `$this->parameters_layout['lang_packages']` штатный макет подключает до прикладных скриптов. В собственном макете вызовите `renderClientTranslations()` перед ними. [Настройка пакетов и областей доступа](/docs/localization).

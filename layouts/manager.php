@@ -16,5 +16,9 @@ $bootstrap = ENV_BOOTSTRAP533_CDN
 </head>
 <body class="bg-body-tertiary">
     <?= $layout_content ?>
+    <!-- start of non-relocatable JS scripts -->
+    <?= $this->renderClientTranslations(ee_get_current_lang_code()) ?>
+    <!-- end of non-relocatable JS scripts -->
+    <!-- ported scripts -->
 </body>
 </html>

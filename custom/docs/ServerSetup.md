@@ -135,6 +135,11 @@ server {
     location ^~ /tests/ { return 403; }
     location ^~ /agent_temp/ { return 403; }
     location ^~ /uploads/tmp/ { return 403; }
+    location /uploads/runtime/lang/ { return 403; }
+    location ~ "^/uploads/runtime/lang/public/[A-Z0-9_-]+/[a-z][a-z0-9_-]*\.[a-f0-9]{64}\.js$" {
+        try_files $uri =404;
+        expires 7d;
+    }
 
     location ~ /\.(?!well-known) {
         return 404;

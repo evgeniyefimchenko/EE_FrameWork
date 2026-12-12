@@ -36,7 +36,11 @@ url="http://127.0.0.1:$port"
 mkdir -p "$work/sessions"
 cat >"$work/router.php" <<'PHP'
 <?php
-$_GET['route'] ??= trim((string) parse_url($_SERVER['REQUEST_URI'], PHP_URL_PATH), '/') ?: 'index';
+$path = (string) parse_url($_SERVER['REQUEST_URI'], PHP_URL_PATH);
+if (preg_match('~^/uploads/runtime/lang/public/[A-Z0-9_-]+/[a-z][a-z0-9_-]*\.[a-f0-9]{64}\.js$~D', $path)) {
+    return false;
+}
+$_GET['route'] ??= trim($path, '/') ?: 'index';
 require getcwd() . '/index.php';
 PHP
 (cd "$src" && exec php -d "session.save_path=$work/sessions" -S "127.0.0.1:$port" -t "$src" "$work/router.php") >"$work/http.log" 2>&1 &
@@ -58,6 +62,17 @@ php "$src/inc/cli.php" module:check | jq -e '.errors == [] and .modules["example
 php "$src/tests/manager-access.php" "--base-url=$url"
 php "$src/tests/user-workspace.php" "--base-url=$url"
 php "$src/tests/content-fields.php"
+php "$src/tests/localization.php" "$work" --scale
+php "$src/inc/cli.php" lang:check | jq -e 'all(.issues[]; .type != "client_key_missing")' >/dev/null
+php "$src/inc/cli.php" lang:rebuild --lang=RU --package=auth | jq -e '.assets.RU.auth | startswith("auth.")' >/dev/null
+curl --noproxy '*' -fsS "$url/show_login_form?ui_lang=RU" >"$work/localized-login.html"
+auth_asset=$(grep -oE '/uploads/runtime/lang/public/RU/auth\.[a-f0-9]{64}\.js' "$work/localized-login.html" | head -n 1)
+curl --noproxy '*' -fsS "$url$auth_asset" >"$work/auth-dictionary.js"
+grep -q '"sys.log_in"' "$work/auth-dictionary.js"
+if grep -q '"sys.dashboard_auth_online_load_error"' "$work/auth-dictionary.js"; then
+    echo 'Administrative translation appeared in the public auth package' >&2
+    exit 1
+fi
 php "$src/tests/admin-table-state.php"
 php "$src/tests/content-fields-integration.php" "--test-root=$src"
 php "$src/tests/lifecycle-queue.php" "--test-root=$src"

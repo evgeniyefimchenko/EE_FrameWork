@@ -1191,52 +1191,10 @@ class SysClass {
         return $result;
     }
 
-    /**
-     * Проверяет языковые переменные и создает/обновляет JS-файл с ними.
-     * @param string $langCode Код языка, например 'RU', 'EN'.
-     * @param array $lang Массив языковых переменных, который будет экспортирован в JS
-     * @return void
-     */
+    /** Legacy entry point. The base client asset contains public configuration only. */
     public static function checkLangVars(string $langCode, array $lang): void {
-        $langCode = Lang::resolveLangCode($langCode);
-        if ($langCode === '' || empty($lang)) {
-            return;
-        }
-
-        $langJsPath = function_exists('ee_get_lang_bundle_path')
-            ? ee_get_lang_bundle_path($langCode)
-            : ENV_TMP_PATH . $langCode . '.js';
-        $global = [
-            'ENV_SITE_NAME' => ENV_SITE_NAME,
-            'ENV_DOMEN_NAME' => ENV_DOMEN_NAME,
-            'ENV_URL_SITE' => ENV_URL_SITE,
-            'ENV_DEF_LANG' => ENV_DEF_LANG,
-            'ENV_PROTO_LANGUAGE' => ENV_PROTO_LANGUAGE,
-            'ENV_CURRENT_LANG' => $langCode,
-            'ENV_CURRENT_LANG_LOCALE' => function_exists('ee_get_lang_locale') ? ee_get_lang_locale($langCode) : strtolower($langCode),
-            'ENV_AVAILABLE_LANGS' => ee_get_interface_lang_codes(),
-            'ENV_AVAILABLE_INTERFACE_LANGS' => ee_get_interface_lang_codes(),
-            'ENV_AVAILABLE_CONTENT_LANGS' => ee_get_content_lang_codes(),
-            'ENV_VERSION_CORE' => ENV_VERSION_CORE,
-            'ENV_COMPRESS_HTML' => ENV_COMPRESS_HTML,
-        ];
-        $jsContent = "window.LANG_VARS = " . json_encode(array_merge($lang, $global), JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES | JSON_PRETTY_PRINT) . ";\n";
-        $existingContent = is_file($langJsPath) ? (string) @file_get_contents($langJsPath) : '';
-        if ($existingContent === $jsContent) {
-            return;
-        }
-
-        if (!ee_runtime_write_file($langJsPath, $jsContent, LOCK_EX, 0664, true)) {
-            Logger::error('lang', "Не удалось записать файл: $langJsPath", ['path' => $langJsPath], [
-                'initiator' => __FUNCTION__,
-                'details' => $langJsPath,
-            ]);
-        } elseif (!is_file($langJsPath) || (int) @filesize($langJsPath) === 0) {
-            Logger::warning('lang', "Файл записан, но его размер равен 0 байт: $langJsPath", ['path' => $langJsPath], [
-                'initiator' => __FUNCTION__,
-                'details' => $langJsPath,
-                'include_trace' => false,
-            ]);
+        if (Lang::resolveLangCode($langCode) !== '') {
+            ClientLocalization::asset($langCode, 'system');
         }
     }
 

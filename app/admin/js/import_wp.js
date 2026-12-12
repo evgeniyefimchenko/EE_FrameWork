@@ -1,6 +1,6 @@
 ﻿$(document).ready(function() {
     var t = function(key, fallback) {
-        return (window.AppCore && typeof AppCore.getLangVar === 'function' ? AppCore.getLangVar(key) : '') || fallback;
+        return (typeof AppCore !== 'undefined' && typeof AppCore.getLangVar === 'function' ? AppCore.getLangVar(key) : '') || fallback;
     };
     function extractJsonObject(text, startIndex) {
         var start = parseInt(startIndex, 10);

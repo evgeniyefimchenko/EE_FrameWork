@@ -272,6 +272,7 @@ trait CategoriesTrait {
         $this->parameters_layout["layout_content"] = $this->html;
         $this->parameters_layout["layout"] = 'dashboard';
         $this->addEditorToLayout();
+        $this->parameters_layout['lang_packages'][] = 'properties';
         $this->parameters_layout["add_script"] .= '<script src="' . $this->getPathController() . '/js/func_properties.js" type="text/javascript" /></script>';
         $this->parameters_layout["add_script"] .= '<script src="' . $this->getPathController() . '/js/edit_categories.js" type="text/javascript" /></script>';
         $this->parameters_layout["title"] = !empty($getCategoryData['title'])

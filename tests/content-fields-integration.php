@@ -74,6 +74,11 @@ try {
         successData($api->updateEntity($entityType, $id, $patch));
         $read = successData($api->getEntity($entityType, $id, $lang));
         expectContent(array_column($read['properties'][0]['fields'], 'value', 'uid') === ['sku' => 'keep', 'price' => '0'], "$entityType PATCH lost a sibling or zero.");
+        $context = $entityType === 'page' ? ['category_id' => $category] : ['type_id' => $type];
+        $selected = successData($api->listEntities($entityType, $context + $address + [
+            'language_code' => $lang, 'field_uid' => 'price',
+        ]));
+        expectContent(array_column($selected['items'], 'field_value') === ['0'], "$entityType localized field selection lost zero.");
         $raw = $db->getOne('SELECT property_values FROM ?n WHERE value_id = ?i', Constants::PROPERTY_VALUES_TABLE, $valueId);
         $fields = json_decode($raw, true, flags: JSON_THROW_ON_ERROR);
         expectContent(array_column($fields, 'value', 'uid') === ['sku' => 'keep', 'price' => '0'], "$entityType returned different values from storage.");

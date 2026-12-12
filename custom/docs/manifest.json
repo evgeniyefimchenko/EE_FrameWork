@@ -16,6 +16,8 @@
     "virtual-host": "server-setup",
     "app-routing": "routing",
     "content": "content-model",
+    "lang": "localization",
+    "translations": "localization",
     "imports-json": "imports",
     "catalog": "catalog-api",
     "catalog-schema": "catalog-api",
@@ -133,6 +135,15 @@
           "file": "04_Views.md",
           "icon": "fa-window-maximize",
           "keywords": ["views", "layout", "template", "assets", "escaping"]
+        },
+        {
+          "slug": "localization",
+          "title": "Локализация интерфейса и контента",
+          "summary": "Языковые словари модулей, клиентские пакеты и диагностика.",
+          "description": "Выбор между интерфейсными строками и свойствами, языковой кеш и ограничение доступа.",
+          "file": "19_Localization.md",
+          "icon": "fa-language",
+          "keywords": ["localization", "translations", "langs", "client packages", "fallback"]
         },
         {
           "slug": "hooks",

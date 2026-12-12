@@ -15,6 +15,9 @@ class Lang {
     private static array $langCache = [];
     private static string $currentLangCode = '';
     private static ?array $langFileMap = null;
+    private static array $dictionaries = [];
+    private static array $prefixIndex = [];
+    private static array $missing = [];
 
     private static function normalizeLanguageCode(string $langCode): string {
         $normalized = strtoupper(trim(pathinfo($langCode, PATHINFO_FILENAME)));
@@ -124,8 +127,7 @@ class Lang {
         }
 
         if ($resolvedLangCode !== self::$currentLangCode || empty(self::$lang)) {
-            self::$lang = self::loadLangFile($langPath);
-            self::$langCache[$resolvedLangCode] = self::$lang;
+            self::$lang = self::legacyDictionary($resolvedLangCode);
             self::$currentLangCode = $resolvedLangCode;
         }
         return self::$lang;
@@ -139,24 +141,120 @@ class Lang {
         return self::$lang;
     }
 
+    private static function legacyDictionary(string $code): array {
+        return self::$langCache[$code] ??= self::readSources(self::sourceFiles($code, 'legacy'));
+    }
+
+    public static function sourceFiles(string $code, string $namespace): array {
+        $code = self::normalizeLanguageCode($code);
+        $locale = strtolower($code);
+        $custom = ENV_CUSTOM_PATH . 'langs/';
+        if ($namespace === 'legacy') {
+            return array_values(array_filter([self::getLangFilePath($code, false), $custom . $locale . '.php'], 'is_file'));
+        }
+        $namespaces = LocalizationRegistry::get()['namespaces'];
+        if (!array_key_exists($namespace, $namespaces)) {
+            return [];
+        }
+        $module = $namespaces[$namespace];
+        $source = $module === null
+            ? self::getLangDirectory() . $locale . '/' . $namespace . '.php'
+            : ENV_CUSTOM_PATH . 'modules/' . $module . '/langs/' . $locale . '.php';
+
+        return array_values(array_filter([$source, $custom . $locale . '/' . $namespace . '.php'], 'is_file'));
+    }
+
+    private static function readSources(array $paths): array {
+        $values = [];
+        foreach ($paths as $path) {
+            $values = array_replace($values, self::loadLangFile($path));
+        }
+        return $values;
+    }
+
+    private static function dictionary(string $code, string $namespace): array {
+        return self::$dictionaries[$code][$namespace] ??= self::readSources(self::sourceFiles($code, $namespace));
+    }
+
+    // @ee-align 257 | @ee-flow 11>3>8
+    public static function load(string $namespace): array {
+        $code = self::$currentLangCode ?: self::resolveLangCode('');
+        return self::dictionary($code, $namespace);
+    }
+
+    public static function fallbackCode(): string {
+        return self::resolveLangCode(defined('ENV_LANG_FALLBACK') ? (string) ENV_LANG_FALLBACK : 'EN');
+    }
+
+    public static function releaseCachedDictionaries(): void {
+        self::$dictionaries = [];
+        self::$langCache = self::$currentLangCode === '' ? [] : [self::$currentLangCode => self::$lang];
+        self::$prefixIndex = [];
+    }
+
+    public static function find(string $code, string $key, bool $fallback = true): ?string {
+        $namespace = explode('.', $key, 2)[0];
+        $namespaces = LocalizationRegistry::get()['namespaces'];
+        $modular = array_key_exists($namespace, $namespaces);
+        $value = $modular ? (self::dictionary($code, $namespace)[$key] ?? null) : null;
+        if ($value === null && (!$modular || $namespace === 'legacy')) {
+            $value = self::legacyDictionary($code)[$key] ?? null;
+        }
+        if (is_string($value)) {
+            return $value;
+        }
+        $backup = $fallback ? self::fallbackCode() : '';
+        return $backup !== '' && $backup !== $code ? self::find($backup, $key, false) : null;
+    }
+
     /**
      * Возвращает языковые переменные по указанному префиксу
      * @param string $prefix Префикс для фильтрации переменных
      * @return array Массив переменных, начинающихся с указанного префикса
      */
     public static function getByPrefix(string $prefix): array {
-        if (empty(self::$lang)) {
-            return [];
-        }
-
         if ($prefix === '') {
             return self::$lang;
         }
 
+        $code = self::$currentLangCode ?: self::resolveLangCode('');
+        $group = explode('.', $prefix, 2)[0];
+        $qualified = str_contains($prefix, '.');
+        $namespaces = LocalizationRegistry::get()['namespaces'];
+        if ($qualified && array_key_exists($group, $namespaces)) {
+            return array_filter(
+                self::dictionary($code, $group),
+                static fn($key): bool => str_starts_with((string) $key, $prefix),
+                ARRAY_FILTER_USE_KEY
+            );
+        }
+        if (!isset(self::$prefixIndex[$code])) {
+            $index = [];
+            foreach (self::legacyDictionary($code) as $key => $value) {
+                $index[explode('.', (string) $key, 2)[0]][] = $key;
+            }
+            self::$prefixIndex[$code] = $index;
+        }
+        $legacy = self::legacyDictionary($code);
         $filtered = [];
-        foreach (self::$lang as $key => $value) {
-            if (strpos($key, $prefix) === 0) {
-                $filtered[$key] = $value;
+        foreach (self::$prefixIndex[$code] as $namespace => $keys) {
+            if ($qualified ? (string) $namespace !== $group : !str_starts_with((string) $namespace, $group)) {
+                continue;
+            }
+            foreach ($keys as $key) {
+                if (str_starts_with((string) $key, $prefix)) {
+                    $filtered[$key] = $legacy[$key];
+                }
+            }
+        }
+        foreach ($namespaces as $namespace => $module) {
+            if ($qualified || !str_starts_with($namespace, $group)) {
+                continue;
+            }
+            foreach (self::dictionary($code, $namespace) as $key => $value) {
+                if (str_starts_with((string) $key, $prefix)) {
+                    $filtered[$key] = $value;
+                }
             }
         }
         return $filtered;
@@ -169,7 +267,14 @@ class Lang {
      * @return string|null Значение переменной или значение по умолчанию
      */
     public static function get(string $key, ?string $default = null): ?string {
-        return self::$lang[$key] ?? $default;
+        $code = self::$currentLangCode ?: self::resolveLangCode('');
+        $value = self::find($code, $key);
+        if ($value === null && defined('ENV_LANG_LOG_MISSING') && ENV_LANG_LOG_MISSING
+            && count(self::$missing) < 20 && !isset(self::$missing[$code . ':' . $key])) {
+            self::$missing[$code . ':' . $key] = true;
+            Logger::warning('lang', 'Missing interface translation', ['language' => $code, 'key' => $key]);
+        }
+        return $value ?? $default;
     }
 
     public static function getCurrentLangCode(): string {

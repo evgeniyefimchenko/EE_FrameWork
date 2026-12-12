@@ -1,5 +1,15 @@
 # Changelog
 
+## v6.2.0 - 2026-12-12
+
+<!-- @ee-align 257 | @ee-flow 11>3>8 -->
+
+- Added lazy module dictionaries, project overrides and a configurable fallback interface language.
+- Shipped page-specific browser translation packages. Restricted packages are delivered inside authorized HTML responses.
+- Moved client translation caching to content-addressed files with atomic rebuilds. Added `lang:check` and `lang:rebuild`.
+- Content API collections can return one selected scalar property field per object in the requested language.
+- Added localization documentation for developers and the `ee-localization` skill for AI agents.
+
 ## v6.1.0 - 2026-12-04
 
 <!-- @ee-align 257 | @ee-flow 11>3>8 | @ee-intent keep list results and applied conditions in sync -->

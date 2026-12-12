@@ -197,6 +197,7 @@ trait PagesTrait {
         $this->html = $this->view->read('v_dashboard');
         /* layouts */
         $this->addEditorToLayout();
+        $this->parameters_layout['lang_packages'][] = 'properties';
         $this->parameters_layout["add_script"] .= '<script src="' . $this->getPathController() . '/js/func_properties.js" type="text/javascript" /></script>';
         $this->parameters_layout["add_script"] .= '<script src="' . $this->getPathController() . '/js/edit_pages.js" type="text/javascript" /></script>';
         $this->parameters_layout["layout_content"] = $this->html;

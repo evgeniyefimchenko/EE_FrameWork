@@ -9,6 +9,8 @@
 return [
     'ENV_VERSION_CORE' => require __DIR__ . '/version.php',
     'ENV_DEBUG' => false,
+    'ENV_LANG_FALLBACK' => 'EN',
+    'ENV_LANG_LOG_MISSING' => false,
 
     'ENV_DB_HOST' => 'localhost',
     'ENV_DB_USER' => '',

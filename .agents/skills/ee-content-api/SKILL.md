@@ -15,6 +15,7 @@ description: Чтение схемы и работа со значениями �
 | Схема категории по ID её типа | `GET /api/v1/categories/schema?type_id={type_id}&language_code=RU` |
 | Текущие значения карточки по ID страницы | `GET /api/v1/pages/id/{page_id}?language_code=RU` |
 | Карточка по SKU | `GET /api/v1/pages?category_id={id}&language_code=RU&set_key={key}&property_key={key}&field_uid=sku&value=00123` |
+| Один локализованный реквизит на карточку в коллекции | `GET /api/v1/pages?category_id={id}&language_code=RU&set_key={key}&property_key={key}&field_uid=sku` возвращает `items[].field_value` |
 
 Для переносимого кода возьми `set_key`, `property_key` и `fields[].uid` из одной записи схемы. Поиск сохраняет ведущие нули. Передавай `next_after_id` в `after_id` до получения `null`, в том числе после пустой страницы. Перед изменением по SKU убедись, что совпадение единственное.
 

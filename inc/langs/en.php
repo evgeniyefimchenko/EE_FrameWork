@@ -115,6 +115,7 @@ $lang['sys.password_setup_intro'] = 'Set a new password to continue using your a
 $lang['sys.password_setup_completed'] = 'Password has been set successfully. You will be redirected now.';
 $lang['sys.password_setup_reason'] = 'Password setup reason';
 $lang['sys.password_too_short'] = 'Password must contain at least 5 characters.';
+$lang['sys.empty_field'] = 'This field is empty.';
 $lang['sys.password_changed_successfully'] = 'Password changed successfully. You will be redirected now.';
 $lang['sys.set_new_password'] = 'Enter a new password to complete this action.';
 $lang['sys.save_password'] = 'Save password';

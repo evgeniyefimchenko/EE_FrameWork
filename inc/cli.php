@@ -82,6 +82,14 @@ if (!function_exists('ee_cli_registry')) {
                 'file' => $base . 'content/module_check.php',
                 'description' => 'Validate project module manifests, routes and capabilities.',
             ],
+            'lang:check' => [
+                'file' => $base . 'ops/localization.php',
+                'description' => 'Check translations: lang:check [--lang=RU] [--strict] [--usage]',
+            ],
+            'lang:rebuild' => [
+                'file' => $base . 'ops/localization.php',
+                'description' => 'Rebuild client translation assets: lang:rebuild [--lang=RU] [--package=auth]',
+            ],
             'ops:verify-snapshot' => [
                 'file' => $base . 'ops/verify_snapshot.php',
                 'description' => 'Verify a local backup before restoring: ops:verify-snapshot <directory>',
