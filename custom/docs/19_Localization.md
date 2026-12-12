@@ -18,7 +18,7 @@
 return [
     'namespaces' => ['builder' => 'builder'],
     'packages' => [
-        'builder-toolbar' => ['scope' => 'public', 'keys' => ['builder.save']],
+        'builder-toolbar' => ['scope' => 'public'],
     ],
 ];
 ```
@@ -28,6 +28,14 @@ return [
 // custom/modules/builder/langs/ru.php
 return ['builder.save' => 'Сохранить', 'builder.saved' => 'Изменения сохранены'];
 ```
+
+```php
+<?php
+// custom/langs/client/builder-toolbar.php
+return ['builder.save'];
+```
+
+Файл со списком ключей загружается только при обработке этого пакета. Для короткого списка допустимо объявить `keys` прямо в реестре. `lang:check` проверяет, совпадают ли области доступа у пакетов с общими ключами, включая конфликт публичной и закрытой доставки.
 
 Файл `custom/langs/ru/builder.php` переопределяет строки модуля для RU. Для плоских ключей действует `custom/langs/ru.php`. Значение `null` в реестре пространства указывает на системный формат пути `inc/langs/<code>/<namespace>.php`. Загружайте только нужные словари.
 

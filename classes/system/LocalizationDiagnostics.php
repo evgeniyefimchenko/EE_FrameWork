@@ -6,6 +6,9 @@ namespace classes\system;
 final class LocalizationDiagnostics {
     public static function check(?string $language, bool $checkUsage): array {
         $registry = LocalizationRegistry::get();
+        LocalizationRegistry::assertPackageScopes();
+        $names = array_keys($registry['packages']);
+        $packages = array_combine($names, array_map(LocalizationRegistry::package(...), $names));
         $report = ['languages' => [], 'issues' => [], 'fallback' => Lang::fallbackCode(), 'registry' => $registry];
         $languages = $language === null ? Lang::getLangFilesWithoutExtension() : [$language];
         $allKeys = [];
@@ -29,7 +32,7 @@ final class LocalizationDiagnostics {
             }
         }
         foreach ($languages as $code) {
-            foreach ($registry['packages'] as $name => $package) {
+            foreach ($packages as $name => $package) {
                 foreach ($package['keys'] as $key) {
                     if (Lang::find($code, $key) === null) {
                         $report['issues'][] = ['type' => 'client_key_missing', 'language' => $code, 'package' => $name, 'key' => $key];
@@ -39,7 +42,7 @@ final class LocalizationDiagnostics {
             Lang::releaseCachedDictionaries();
         }
         if ($checkUsage) {
-            $report['possibly_unused'] = self::possiblyUnused($allKeys, $registry['packages']);
+            $report['possibly_unused'] = self::possiblyUnused($allKeys, $packages);
         }
         return $report;
     }

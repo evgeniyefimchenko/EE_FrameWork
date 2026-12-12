@@ -25,31 +25,63 @@ final class LocalizationRegistry {
                 throw new \UnexpectedValueException('Invalid localization namespace or module: ' . $namespace);
             }
         }
-        $coreScopes = [];
-        foreach ($packages as $package) {
-            foreach ($package['keys'] as $key) {
-                $coreScopes[$key] = $package['scope'];
-            }
-        }
         foreach ($custom['packages'] ?? [] as $name => $package) {
             if (!self::validName($name) || isset($packages[$name]) || !is_array($package)
                 || !in_array($package['scope'] ?? null, self::SCOPES, true)
-                || !is_array($package['keys'] ?? null)) {
+                || (array_key_exists('keys', $package) && !is_array($package['keys']))) {
                 throw new \UnexpectedValueException('Invalid or reserved localization package: ' . $name);
-            }
-            foreach ($package['keys'] as $key) {
-                if (!is_string($key) || !preg_match('/\A[a-z][a-z0-9_-]*\.[a-z0-9_.-]+\z/', $key)
-                    || (isset($coreScopes[$key]) && $coreScopes[$key] !== 'public' && $package['scope'] === 'public')) {
-                    throw new \UnexpectedValueException('Invalid or restricted client translation in package: ' . $name);
-                }
             }
             $packages[$name] = $package;
         }
+        return $registry = ['namespaces' => $namespaces, 'packages' => $packages];
+    }
 
-        // A key allowed for a restricted package cannot also be declared public.
-        // Shipped legacy keys are audited separately and may appear in multiple core packages.
+    public static function package(string $name): ?array {
+        static $resolved = [];
+        if (isset($resolved[$name])) {
+            return $resolved[$name];
+        }
+        $definition = self::get()['packages'][$name] ?? null;
+        if ($definition === null) {
+            return null;
+        }
+        if (!array_key_exists('keys', $definition)) {
+            $file = ENV_CUSTOM_PATH . 'langs/client/' . $name . '.php';
+            $definition['keys'] = is_file($file) ? require $file : null;
+        }
+        if (!is_array($definition['keys'])) {
+            throw new \UnexpectedValueException('Invalid key list for localization package: ' . $name);
+        }
+        foreach ($definition['keys'] as $key) {
+            if (!is_string($key) || !preg_match('/\A[a-z][a-z0-9_-]*\.[a-z0-9_.-]+\z/', $key)) {
+                throw new \UnexpectedValueException('Invalid client translation key in package: ' . $name);
+            }
+        }
+        if ($definition['scope'] === 'public') {
+            self::assertNoRestrictedCoreKeys($name, $definition['keys']);
+        }
+        return $resolved[$name] = $definition;
+    }
+
+    private static function assertNoRestrictedCoreKeys(string $name, array $keys): void {
+        static $restricted = null;
+        if ($restricted === null) {
+            $restricted = [];
+            foreach (require ENV_SITE_PATH . 'inc/localization.php' as $package) {
+                if ($package['scope'] !== 'public') {
+                    $restricted += array_fill_keys($package['keys'], true);
+                }
+            }
+        }
+        if (array_intersect_key(array_fill_keys($keys, true), $restricted) !== []) {
+            throw new \UnexpectedValueException('Restricted core translation in public package: ' . $name);
+        }
+    }
+
+    public static function assertPackageScopes(): void {
         $audiences = [];
-        foreach ($custom['packages'] ?? [] as $name => $package) {
+        foreach (array_keys(self::get()['packages']) as $name) {
+            $package = self::package($name);
             $public = $package['scope'] === 'public';
             foreach ($package['keys'] as $key) {
                 if (isset($audiences[$key]) && $audiences[$key] !== $public) {
@@ -58,7 +90,6 @@ final class LocalizationRegistry {
                 $audiences[$key] = $public;
             }
         }
-        return $registry = ['namespaces' => $namespaces, 'packages' => $packages];
     }
 
     private static function validName(mixed $name): bool {

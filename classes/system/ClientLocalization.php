@@ -55,6 +55,9 @@ final class ClientLocalization {
         if ($package !== null && !in_array($package, $packages, true)) {
             throw new \InvalidArgumentException('Unknown localization package: ' . $package);
         }
+        if ($package === null) {
+            LocalizationRegistry::assertPackageScopes();
+        }
         $result = [];
         foreach ($language === null ? $languages : [$language] as $code) {
             foreach ($package === null ? $packages : [$package] as $name) {
@@ -67,7 +70,7 @@ final class ClientLocalization {
 
     public static function asset(string $language, string $name, bool $force = false): string {
         $code = Lang::resolveLangCode($language);
-        $definition = LocalizationRegistry::get()['packages'][$name] ?? null;
+        $definition = LocalizationRegistry::package($name);
         if ($code === '' || $definition === null) {
             throw new \InvalidArgumentException('Unknown localization language or package.');
         }

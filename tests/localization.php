@@ -35,6 +35,7 @@ mkdir($root . 'inc/langs', 0775, true);
 mkdir($root . 'custom/modules/cards/langs', 0775, true);
 mkdir($root . 'custom/modules/unused/langs', 0775, true);
 mkdir($root . 'custom/langs/ru', 0775, true);
+mkdir($root . 'custom/langs/client', 0775, true);
 try {
     copy(__DIR__ . '/../inc/localization.php', $root . 'inc/localization.php');
     foreach (['ru', 'en'] as $code) {
@@ -56,12 +57,15 @@ try {
     $writeDictionary('custom/localization.php', [
         'namespaces' => $namespaces,
         'packages' => [
-            'cards-public' => ['scope' => 'public', 'keys' => ['cards.title']],
+            'cards-public' => ['scope' => 'public'],
             'cards-account' => ['scope' => 'account', 'keys' => ['cards.account']],
             'cards-admin' => ['scope' => 'admin', 'keys' => ['cards.admin']],
             'cards-manager' => ['scope' => 'manager', 'keys' => ['cards.manager']],
+            'unused-client' => ['scope' => 'public'],
         ],
     ]);
+    $writeDictionary('custom/langs/client/cards-public.php', ['cards.title']);
+    file_put_contents($root . 'custom/langs/client/unused-client.php', '<?php throw new RuntimeException("Unused package loaded");');
     $writeDictionary('custom/modules/cards/langs/en.php', [
         'cards.title' => 'Title', 'cards.admin' => '</script><b>Admin</b>',
         'cards.manager' => 'Manager only', 'cards.account' => 'Account only',
@@ -114,6 +118,7 @@ try {
         printf("Simulated page: %d bytes peak memory overhead, %d bytes base dictionary (gzip).\n", $memory, $baseSize);
     }
     $writeDictionary('custom/modules/unused/langs/ru.php', ['unused.flag' => 'RU']);
+    $writeDictionary('custom/langs/client/unused-client.php', ['unused.flag']);
     $report = LocalizationDiagnostics::check('RU', false);
     checkLocalization(!in_array('client_key_missing', array_column($report['issues'], 'type'), true), 'Shipped client package contains an untranslated key.');
     echo "Localization checks passed.\n";
