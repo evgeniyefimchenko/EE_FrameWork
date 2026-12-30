@@ -2,7 +2,7 @@
 
 <!-- @ee-align 257 | @ee-flow 11>3>8 | @ee-intent install only on the intended site and verify the result -->
 
-Для новой установки используй релиз [`v6.2.1`](https://github.com/evgeniyefimchenko/EE_FrameWork/releases/tag/v6.2.1), если владелец не указал другую ревизию.
+Для новой установки используй релиз [`v6.2.2`](https://github.com/evgeniyefimchenko/EE_FrameWork/releases/tag/v6.2.2), если владелец не указал другую ревизию.
 
 ## 1. Проверь окружение
 
@@ -15,7 +15,7 @@
 На сервере клонируй выбранный тег в согласованный пустой каталог. Если код уже размещён, проверь ревизию и сразу перейди к `install:status`.
 
 ```bash
-git clone --branch v6.2.1 --single-branch https://github.com/evgeniyefimchenko/EE_FrameWork.git "$TARGET_DIR"
+git clone --branch v6.2.2 --single-branch https://github.com/evgeniyefimchenko/EE_FrameWork.git "$TARGET_DIR"
 cd "$TARGET_DIR"
 php inc/cli.php install:status
 ```
@@ -44,5 +44,6 @@ php inc/cli.php install:run \
 2. `php inc/cli.php ops:health-check` завершается с кодом `0`. Если есть предупреждения, включи их в отчёт.
 3. Проверь `/` и `/admin` на целевом домене. Для `/admin` без сессии ожидается переход на вход. Для подтверждения доступа проверь вход администратора, если это разрешено. Проверь статус `/inc/configuration.php` без вывода тела ответа. Ожидается `403` или `404`.
 4. Открой форму входа и проверь загрузку версионированного пакета `auth` с кодом `200`. Для `/uploads/tmp/` ожидается `403` или `404`. Установщик готовит языковой кеш, при изменении переводов используй `php inc/cli.php lang:rebuild`.
+5. Готовые JS входят в тег. Проверь доступность `/app/admin/js/edit_user.js` и отказ в прямом доступе к исходникам по [правилам веб-сервера](ServerSetup.md). При повторном использовании домена очисти кеш прежней поставки на прокси и CDN.
 
 В отчёте укажи домен, тег или коммит, результат health-check и состояние `/admin`. Если проверял только переход на вход, укажи это явно. Для разработки после установки используй [AGENTS.md](../../AGENTS.md).

@@ -51,6 +51,9 @@ function workspaceRequest(CurlHandle $browser, string $base, string $path, ?arra
         CURLOPT_CUSTOMREQUEST => $post === null ? 'GET' : 'POST', CURLOPT_HTTPHEADER => $headers,
     ]);
     $response = curl_exec($browser);
+    if (str_contains((string) $response, '@ee-')) {
+        throw new RuntimeException('Source annotation in workspace response.');
+    }
     expectWorkspace(is_string($response), 'Could not reach the disposable user workspace.');
     $size = (int) curl_getinfo($browser, CURLINFO_HEADER_SIZE);
     $rawHeaders = substr($response, 0, $size);

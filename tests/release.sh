@@ -22,6 +22,12 @@ trap 'report_failure "$LINENO"' ERR
 test -f "$src/inc/configuration.php" && test -f "$target/tests/installation-fixture.php"
 test ! -e "$state"
 php "$src/tests/ee-alignment.php"
+base=${EE_DIFF_BASE:-HEAD^}
+if ! git rev-parse --verify --quiet "$base^{commit}" >/dev/null; then base=HEAD^; fi
+git diff --no-color --no-ext-diff -U0 "$base" HEAD -- . ':(exclude)classes/plugins/**' ':(exclude)uploads/**' \
+    | php "$src/tests/ee-alignment.php" --diff
+php "$src/tests/browser-assets.php"
+bash "$src/tests/browser-http.sh" "$work" "$src"
 test -d "$restored" && test -z "$(ls -A "$restored")"
 export MYSQL_PWD="$EE_DB_PASSWORD"
 sql=(mariadb --host="${EE_DB_HOST:-localhost}" --user="$EE_DB_USER" --batch --skip-column-names)
@@ -64,6 +70,17 @@ php "$src/tests/manager-access.php" "--base-url=$url"
 php "$src/tests/user-workspace.php" "--base-url=$url"
 php "$src/tests/content-fields.php"
 php "$src/tests/docs-links.php"
+for pass in 1 2; do
+    for route in docs/payments docs/quick-start docs/localization api/v1 show_login_form; do
+        curl --noproxy '*' -fsS "$url/$route" -o "$work/response"
+        test -s "$work/response"
+        if grep -Fq '@ee-' "$work/response"; then
+            echo "Source annotation in /$route (pass $pass)" >&2
+            exit 1
+        fi
+        if [[ "$route" = docs/payments ]]; then grep -q 'Шлюзы и роли' "$work/response"; fi
+    done
+done
 curl --noproxy '*' -fsS "$url/docs/localization" >"$work/docs-localization.html"
 grep -q 'href="/docs/server-setup">Правила веб-сервера</a>' "$work/docs-localization.html"
 curl --noproxy '*' -fsS "$url/docs/server-setup" >"$work/docs-server-setup.html"
@@ -75,7 +92,7 @@ curl --noproxy '*' -fsS "$url/show_login_form?ui_lang=RU" >"$work/localized-logi
 auth_asset=$(grep -oE '/uploads/runtime/lang/public/RU/auth\.[a-f0-9]{64}\.js' "$work/localized-login.html" | head -n 1)
 curl --noproxy '*' -fsS "$url$auth_asset" >"$work/auth-dictionary.js"
 grep -q '"sys.log_in"' "$work/auth-dictionary.js"
-if grep -q '"sys.dashboard_auth_online_load_error"' "$work/auth-dictionary.js"; then
+if grep -Eq '"sys.dashboard_auth_online_load_error"|@ee-' "$work/auth-dictionary.js"; then
     echo 'Administrative translation appeared in the public auth package' >&2
     exit 1
 fi

@@ -61,6 +61,7 @@ function checkHttp(string $base, string $key, string $method, string $path, arra
         },
     ]);
     $body = curl_exec($request);
+    checkKey(!str_contains((string) $body, '@ee-'), "Source annotation in $method $route.");
     $httpStatus = curl_getinfo($request, CURLINFO_RESPONSE_CODE);
     $json = is_string($body) ? json_decode($body, true) : null;
     $actualCode = is_array($json) ? ($json['code'] ?? 'missing') : 'non_json';

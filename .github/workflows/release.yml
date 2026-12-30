@@ -41,7 +41,7 @@ jobs:
           set -euo pipefail
           umask 077
           sudo apt-get update -qq
-          sudo apt-get install -y -qq mariadb-client jq unzip
+          sudo apt-get install -y -qq mariadb-client jq unzip nginx apache2-bin
           MYSQL_PWD=disposable-ci-root mariadb -h "$EE_DB_HOST" -u root <<'SQL'
           CREATE USER 'ee_release'@'%' IDENTIFIED BY 'ephemeral-integration-test';
           CREATE DATABASE ee_release_a CHARACTER SET utf8mb4;
@@ -67,4 +67,6 @@ jobs:
               --proto-language=RU --content-langs=RU,EN --json >"$work/$dir-install.json"
           done
       - name: Verify fresh installations, role boundaries, model operations and independent restore
+        env:
+          EE_DIFF_BASE: ${{ github.event.before || github.event.pull_request.base.sha }}
         run: bash tests/release.sh "$EE_RELEASE_ROOT" "$EE_RELEASE_ROOT/current.tgz"

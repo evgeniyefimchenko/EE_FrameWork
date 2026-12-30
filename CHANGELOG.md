@@ -1,5 +1,13 @@
 # Changelog
 
+## v6.2.2 - 2026-12-30
+
+<!-- @ee-align 257 | @ee-flow 11>3>8 | @ee-intent keep source annotations out of browser responses -->
+
+- Removed source annotations from rendered documentation and distributed browser scripts. Original sources remain in Git. Fresh installs require no JavaScript build.
+- Restricted direct access to source documents in Apache and the documented nginx configuration. Versioned the user editor script.
+- Added release checks for source annotations, static responses on both web servers, authenticated pages and API responses.
+
 ## v6.2.1 - 2026-12-12
 
 - Fixed cross-references in the GitHub documentation. The built-in documentation resolves the same Markdown links to its local routes.

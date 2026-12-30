@@ -47,6 +47,7 @@ $request = static function (CurlHandle $curl, string $route, ?array $post = null
         ],
     ]);
     $body = curl_exec($curl);
+    expectAccess(!str_contains((string) $body, '@ee-'), "Source annotation in $route.");
     return [curl_getinfo($curl, CURLINFO_RESPONSE_CODE), is_string($body) ? $body : ''];
 };
 try {
@@ -94,6 +95,11 @@ try {
             expectAccess($moduleStatus === 403, "The module should deny role $role.");
         }
         if ($role === Constants::ADMIN) {
+            foreach (["admin/user_edit/id/$id" => 'edit_user.js', 'admin/filters_panel' => 'filters_panel.js'] as $route => $asset) {
+                [$status, $html] = $request($curl, $route);
+                expectAccess($status === 200 && str_contains($html, $asset . '?v=' . rawurlencode((string) ENV_VERSION_CORE)),
+                    "Missing versioned script for $route (HTTP $status).");
+            }
             foreach (['admin/payments', 'admin/auth_settings', 'admin/categories'] as $route) {
                 expectAccess($request($curl, $route)[0] === 200, "The administrator could not open $route.");
             }
