@@ -25,6 +25,7 @@ verify_server() {
         .agents/skills/ee-core-classes/SKILL.md custom/docs/17_Payments.md tests/release.sh)
     for path in "${scripts[@]}"; do private+=("inc/browser-src/${path##*/}"); done
     for pass in {1..50}; do
+        kill -0 "$server" 2>/dev/null || { echo "$2 did not start." >&2; exit 1; }
         if curl --noproxy '*' -s -o /dev/null "$url/${scripts[0]}"; then break; fi
         sleep .1
     done
@@ -42,11 +43,13 @@ verify_server() {
             fi
         done
     done
+    echo "$2 static access checks passed."
 }
 
 version=$(php -r 'echo require $argv[1];' "$src/inc/version.php")
 port=$(free_port)
 # Use the actual documented nginx locations. Only static requests are sent here.
+cp /etc/nginx/fastcgi_params "$work/fastcgi_params"
 cat >"$work/nginx.conf" <<CONF
 pid $work/nginx.pid;
 error_log stderr;
@@ -67,7 +70,7 @@ echo '}' >>"$work/nginx.conf"
 nginx -p "$work/" -c "$work/nginx.conf" -g 'daemon off;' &
 server=$!
 trap 'kill "$server" 2>/dev/null || true' EXIT
-verify_server "$port"
+verify_server "$port" nginx
 kill "$server"
 wait "$server" || true
 trap - EXIT
@@ -97,5 +100,5 @@ CONF
 apache2 -X -f "$work/apache.conf" &
 server=$!
 trap 'kill "$server" 2>/dev/null || true' EXIT
-verify_server "$port"
+verify_server "$port" Apache
 echo 'PASS: nginx and Apache serve identical clean scripts and deny direct source access.'
