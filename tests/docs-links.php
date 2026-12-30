@@ -24,6 +24,25 @@ foreach (glob($directory . '*.md') ?: [] as $path) {
     $docs[basename($path)] = $path;
 }
 $rendered = [];
+foreach ($routes as $file => $route) {
+    $html = $repository->readDocumentHtml($file);
+    if (trim($html) === '' || str_contains(html_entity_decode($html, ENT_QUOTES), '@ee-')) {
+        throw new RuntimeException("Empty document or source metadata in $route ($file).");
+    }
+    $rendered[$file] = $html;
+}
+
+// Only a standalone source header is private. Literal examples must survive rendering.
+$render = new ReflectionMethod($repository, 'renderMarkdown');
+$header = '<!-- @ee-align 257 | @ee-flow 11>3>8 | @ee-cycle 5>3>6>8>5>1>0 | @ee-finance 9112 | @ee-intent example -->';
+$examples = "# Title\n\n<!-- ordinary -->\n\n```html\n$header\n```\n\nExample $header\n\n`$header`";
+$html = $render->invoke($repository, "$header\r\n" . $examples);
+if ($html !== $render->invoke($repository, $examples)
+    || substr_count(html_entity_decode($html, ENT_QUOTES), $header) !== 3
+    || !str_contains($html, '&lt;!-- ordinary --&gt;')) {
+    throw new RuntimeException('Source header filtering changed literal examples.');
+}
+
 $checked = 0;
 foreach ($docs as $file => $path) {
     $markdown = file_get_contents($path);
@@ -51,4 +70,4 @@ foreach ($docs as $file => $path) {
         $checked++;
     }
 }
-echo "Documentation links checked: $checked\n";
+echo "Documentation links checked: $checked, documents checked: " . count($routes) . "\n";

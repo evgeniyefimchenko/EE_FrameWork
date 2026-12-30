@@ -2,6 +2,7 @@
 
 namespace custom\docs;
 
+// @ee-align 257 | @ee-flow 11>3>8 | @ee-intent keep source annotations outside rendered documentation
 class ProjectDocsRepository {
 
     private ?array $documentRoutes = null;
@@ -139,6 +140,15 @@ class ProjectDocsRepository {
                     continue;
                 }
                 $codeLines[] = $line;
+                continue;
+            }
+
+            // Standalone maintenance comments belong to the source, never to the page.
+            if (preg_match(
+                '~^<!--\s+@ee-align [0-9]+ \| @ee-flow [0-9>]+(?: \| @ee-cycle [0-9>]+)?'
+                . '(?: \| @ee-finance [0-9]+)?(?: \| @ee-intent [^<>|]+)? -->$~D',
+                trim($trimmed)
+            )) {
                 continue;
             }
 
