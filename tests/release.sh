@@ -21,6 +21,7 @@ report_failure() {
 trap 'report_failure "$LINENO"' ERR
 test -f "$src/inc/configuration.php" && test -f "$target/tests/installation-fixture.php"
 test ! -e "$state"
+php "$src/tests/ee-alignment.php"
 test -d "$restored" && test -z "$(ls -A "$restored")"
 export MYSQL_PWD="$EE_DB_PASSWORD"
 sql=(mariadb --host="${EE_DB_HOST:-localhost}" --user="$EE_DB_USER" --batch --skip-column-names)
