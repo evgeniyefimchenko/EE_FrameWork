@@ -1,4 +1,3 @@
-// @ee-align 257 | @ee-flow 11>3>8 | @ee-intent keep each filter operation and its result in sync
 (() => {
     const panel = document.getElementById('facet-panel');
     if (!panel) {

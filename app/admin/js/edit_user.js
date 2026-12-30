@@ -1,5 +1,4 @@
 /*Редактирование профиля пользователя*/
-// @ee-align 257 | @ee-flow 11>3>8 | @ee-intent issue and revoke the selected credential
 
 $(document).ready(function () {
     setActiveNavLink('/admin/users');

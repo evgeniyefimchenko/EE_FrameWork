@@ -145,6 +145,10 @@ server {
         return 404;
     }
 
+    location ~* ^/[^/]+\.(md|markdown)(/|$) {
+        return 404;
+    }
+
     location ~* \.(sql|bak|old|backup|log|ini|conf|env)$ {
         return 404;
     }
@@ -242,12 +246,17 @@ curl -I https://example.com/
 curl -I https://example.com/docs
 curl -I https://example.com/inc/configuration.php
 curl -I https://example.com/app/cron/run.php
+curl -I https://example.com/README.md
+curl -I https://example.com/custom/docs/17_Payments.md
+curl -I https://example.com/inc/browser-src/edit_user.js
+curl -I https://example.com/app/admin/js/edit_user.js
 ```
 
 Ожидаемые результаты:
 
 - `/` и публичные маршруты вроде `/docs` отвечают через приложение;
 - внутренние пути возвращают `403` или `404`;
+- исходные документы и скрипты в `inc/browser-src/` закрыты. Готовый скрипт `/app/admin/js/edit_user.js` возвращает `200`. Не открывайте `inc/` ради статических файлов;
 - `inc/configuration.php` не отдаётся наружу;
 - health-check не показывает critical errors.
 

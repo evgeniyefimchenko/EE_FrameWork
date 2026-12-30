@@ -710,7 +710,7 @@ use MessagesTrait,
         $this->parameters_layout["add_script"] .= '<script src="' . ENV_URL_SITE . '/assets/js/plugins/JQ_mask.js" type="text/javascript" /></script>';
         $this->parameters_layout['lang_packages'][] = 'properties';
         $this->parameters_layout["add_script"] .= '<script src="' . $this->getPathController() . '/js/func_properties.js" type="text/javascript" /></script>';
-        $this->parameters_layout["add_script"] .= '<script src="' . $this->getPathController() . '/js/edit_user.js" type="text/javascript" /></script>';
+        $this->parameters_layout["add_script"] .= '<script src="' . $this->getPathController() . '/js/edit_user.js?v=' . rawurlencode((string) ENV_VERSION_CORE) . '" type="text/javascript"></script>';
         $this->parameters_layout["title"] = $this->lang['sys.user_edit'];
         $this->showLayout($this->parameters_layout);
     }
