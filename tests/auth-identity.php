@@ -79,7 +79,11 @@ AuthService::ensureInfrastructure();
 $db = SafeMySQL::gi();
 $db->query('START TRANSACTION');
 try {
-    $auth = new AuthService();
+    $auth = new class extends AuthService {
+        // ClassMessages opens its own transaction. Do not let a welcome
+        // notification commit the synthetic identities owned by this test.
+        protected function sendProfileMessage(int $userId): void {}
+    };
     $start = $auth->startProviderAuth('google');
     expectIdentity($start['status'] === 'redirect' && session_status() === PHP_SESSION_ACTIVE,
         'Starting configured Google sign-in did not create an active session and redirect.');
@@ -138,10 +142,13 @@ try {
         && $db->getOne('SELECT email FROM ?n WHERE user_id = ?i', Constants::USERS_TABLE, $new['user_id']) === $signupEmail
         && $auth->confirmProviderSignup($signup['token'])['status'] === 'challenge_invalid',
         'First sign-in with a separately verified email should create one active account.');
+    expectIdentity((bool) $db->getOne('SELECT @@session.in_transaction'), 'OAuth fixture lost its rollback boundary.');
 } finally {
     $db->query('ROLLBACK');
     if (session_status() === PHP_SESSION_ACTIVE) {
         session_destroy();
     }
 }
+expectIdentity(!$db->getOne('SELECT 1 FROM ?n WHERE email IN (?a)', Constants::USERS_TABLE, [$email, $signupEmail]),
+    'OAuth fixture left accounts after rollback.');
 echo "auth-identity configured provider OK\n";
