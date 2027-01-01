@@ -2,9 +2,11 @@
 
 <!-- @ee-align 257 | @ee-flow 11>3>8 | @ee-intent install only on the intended site and verify the result -->
 
-Для новой установки используй релиз [`v6.3.1`](https://github.com/evgeniyefimchenko/EE_FrameWork/releases/tag/v6.3.1), если владелец не указал другую ревизию.
+Для новой установки используй релиз [`v6.4.0`](https://github.com/evgeniyefimchenko/EE_FrameWork/releases/tag/v6.4.0), если владелец не указал другую ревизию.
 
 ## 1. Проверь окружение
+
+Для [локальной регистрации](06_Auth.md) проверь `request_order=GP` в PHP веб-сервера. Если cookie попадают в `$_REQUEST`, BotGuard может заблокировать вход в личный кабинет после активации.
 
 Внешняя аналитика выключена. При чистой установке оставь её выключенной. Для согласованного подключения проверь [существующий выбор, настройки и совместимость](20_AnalyticsChoice.md). Отдельная поставка JS не обновляет версию PHP-ядра.
 
@@ -17,7 +19,7 @@
 На сервере клонируй выбранный тег в согласованный пустой каталог. Если код уже размещён, проверь ревизию и сразу перейди к `install:status`.
 
 ```bash
-git clone --branch v6.3.1 --single-branch https://github.com/evgeniyefimchenko/EE_FrameWork.git "$TARGET_DIR"
+git clone --branch v6.4.0 --single-branch https://github.com/evgeniyefimchenko/EE_FrameWork.git "$TARGET_DIR"
 cd "$TARGET_DIR"
 php inc/cli.php install:status
 ```

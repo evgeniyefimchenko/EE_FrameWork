@@ -1,6 +1,12 @@
 # Changelog
 
-<!-- @ee-align 257 | @ee-flow 11>3>8 | @ee-intent record the optional server frame and withdrawal contract -->
+<!-- @ee-align 257 | @ee-flow 11>3>8 | @ee-intent record registration guarantees and upgrade requirements -->
+
+## v6.4.0 - 2027-01-01
+
+- Local registration commits the account, settings, password credential, required consents and activation challenge together. Mail, session creation and the welcome message run after commit. No schema migration is required.
+- A form key lasts 30 minutes. Replaying a committed operation in the same context returns a receipt without a user ID, a new session or another initial email. Pending accounts can request another activation email once per minute.
+- **Custom forms posting to `/register` must send a route-specific `csrf` token and an `operation_key`.** Update the controller, templates, translations and browser script together. The three-argument PHP call remains available without replay protection. [Registration contract and integration example](custom/docs/06_Auth.md).
 
 ## v6.3.1 - 2027-01-01
 

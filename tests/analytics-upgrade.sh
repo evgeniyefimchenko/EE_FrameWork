@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# @ee-align 257 | @ee-flow 11>3>8 | @ee-intent preserve site choices and stored records across both core upgrades
+# @ee-align 257 | @ee-flow 11>3>8 | @ee-intent preserve site choices and stored records through the registration upgrade
 # Disposable CI only. Run from the checkout with the private work directory used by release.sh.
 set -Eeuo pipefail
 umask 077
@@ -212,6 +212,7 @@ upgrade_core() {
 }
 
 upgrade_core v6.2.2 v6.3.0 6.3.0
-upgrade_core v6.3.0 HEAD 6.3.1
-check_cached_http 6.3.1
-echo 'Analytics upgrade 6.2.2 -> 6.3.0 -> 6.3.1 OK'
+upgrade_core v6.3.0 v6.3.1 6.3.1
+upgrade_core v6.3.1 HEAD 6.4.0
+check_cached_http 6.4.0
+echo 'Analytics upgrade 6.2.2 -> 6.3.0 -> 6.3.1 -> 6.4.0 OK'
