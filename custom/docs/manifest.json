@@ -146,6 +146,15 @@
           "keywords": ["localization", "translations", "langs", "client packages", "fallback"]
         },
         {
+          "slug": "analytics-choice",
+          "title": "Добровольное подключение Метрики",
+          "summary": "Выбор в настройках сайта, отзыв и разрешённые маршруты.",
+          "description": "AnalyticsChoice v1, адаптер хранения и автономная поставка JS.",
+          "file": "20_AnalyticsChoice.md",
+          "icon": "fa-chart-line",
+          "keywords": ["analytics", "metrica", "метрика", "consent", "выбор"]
+        },
+        {
           "slug": "hooks",
           "title": "Hooks и расширяемость",
           "summary": "Где регистрировать свои хуки и как расширять систему без правок ядра.",

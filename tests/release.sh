@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# @ee-align 257 | @ee-flow 11>3>8
+# @ee-align 257 | @ee-flow 11>3>8 | @ee-intent exercise installation and browser boundaries before release
 # Run only on separate disposable installations of this release.
 set -Eeuo pipefail
 umask 077
@@ -27,6 +27,9 @@ if ! git rev-parse --verify --quiet "$base^{commit}" >/dev/null; then base=HEAD^
 git diff --no-color --no-ext-diff -U0 "$base" HEAD -- . ':(exclude)classes/plugins/**' ':(exclude)uploads/**' \
     | php "$src/tests/ee-alignment.php" --diff
 php "$src/tests/browser-assets.php"
+php "$src/tests/analytics-choice.php"
+php "$src/tests/analytics-choice.php" --no-cache
+grep -Fq "$(sha256sum "$src/assets/js/ee-analytics-choice.js" | cut -d' ' -f1)" "$src/custom/docs/20_AnalyticsChoice.md"
 bash "$src/tests/browser-http.sh" "$work" "$src"
 test -d "$restored" && test -z "$(ls -A "$restored")"
 export MYSQL_PWD="$EE_DB_PASSWORD"
@@ -71,7 +74,7 @@ php "$src/tests/user-workspace.php" "--base-url=$url"
 php "$src/tests/content-fields.php"
 php "$src/tests/docs-links.php"
 for pass in 1 2; do
-    for route in docs/payments docs/quick-start docs/localization api/v1 show_login_form; do
+    for route in docs/payments docs/quick-start docs/localization docs/analytics-choice api/v1 show_login_form; do
         curl --noproxy '*' -fsS "$url/$route" -o "$work/response"
         test -s "$work/response"
         if grep -Fq '@ee-' "$work/response"; then

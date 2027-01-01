@@ -2,9 +2,11 @@
 
 <!-- @ee-align 257 | @ee-flow 11>3>8 | @ee-intent install only on the intended site and verify the result -->
 
-Для новой установки используй релиз [`v6.2.2`](https://github.com/evgeniyefimchenko/EE_FrameWork/releases/tag/v6.2.2), если владелец не указал другую ревизию.
+Для новой установки используй релиз [`v6.3.0`](https://github.com/evgeniyefimchenko/EE_FrameWork/releases/tag/v6.3.0), если владелец не указал другую ревизию.
 
 ## 1. Проверь окружение
+
+Внешняя аналитика выключена. При чистой установке оставь её выключенной. Для согласованного подключения проверь [существующий выбор, настройки и совместимость](20_AnalyticsChoice.md). Отдельная поставка JS не обновляет версию PHP-ядра.
 
 - Уточни целевой сервер, новый или пустой каталог сайта, домен и схему (`https` для production), имя владельца и email сайта и администратора. Используй уже предоставленные параметры. Если обязательных данных не хватает, запроси их одним списком.
 - Проверь `php -v` и `php -m`. Нужны PHP 8.5+ в CLI и веб-сервере, а для CLI-установщика обязательны `mysqli`, `mbstring` и `json`. Остальные расширения, права, rewrite и TLS сверяй с [настройкой веб-сервера](ServerSetup.md).
@@ -15,7 +17,7 @@
 На сервере клонируй выбранный тег в согласованный пустой каталог. Если код уже размещён, проверь ревизию и сразу перейди к `install:status`.
 
 ```bash
-git clone --branch v6.2.2 --single-branch https://github.com/evgeniyefimchenko/EE_FrameWork.git "$TARGET_DIR"
+git clone --branch v6.3.0 --single-branch https://github.com/evgeniyefimchenko/EE_FrameWork.git "$TARGET_DIR"
 cd "$TARGET_DIR"
 php inc/cli.php install:status
 ```

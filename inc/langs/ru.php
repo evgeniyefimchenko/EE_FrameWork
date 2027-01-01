@@ -3,8 +3,18 @@
 /**
  * System words
  */
-// @ee-align 257 | @ee-flow 11>3>8
+// @ee-align 257 | @ee-flow 11>3>8 | @ee-intent provide Russian labels for every analytics choice state
 $lang = [
+    'sys.analytics_choice_title' => 'Яндекс Метрика',
+    'sys.analytics_choice_description' => 'С вашего разрешения Яндекс Метрика будет собирать статистику посещений сайта. Вы можете изменить выбор здесь в любое время.',
+    'sys.analytics_choice_grant' => 'Разрешить',
+    'sys.analytics_choice_deny' => 'Отказаться',
+    'sys.analytics_choice_revoke' => 'Отозвать согласие',
+    'sys.analytics_choice_unknown' => 'Выбор пока не сделан.',
+    'sys.analytics_choice_granted' => 'Вы разрешили сбор статистики.',
+    'sys.analytics_choice_denied' => 'Вы отказались от сбора статистики.',
+    'sys.analytics_choice_revoked' => 'Вы отозвали согласие.',
+    'sys.analytics_choice_error' => 'Не удалось сохранить выбор. Попробуйте ещё раз.',
     'sys.category_group' => 'Группа',
     'sys.category_groups' => 'Группы категорий',
     'sys.category_group_all' => 'Все категории',

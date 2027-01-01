@@ -1,11 +1,11 @@
 ---
 name: ee-core-classes
-description: Выбор и вызов штатных PHP-классов EE_FrameWork при разработке контроллера, модели, хука или сервиса. Используй для доступа к моделям, свойствам, представлению, кешу, файлам, журналу и защите форм внутри приложения.
+description: Выбор и вызов штатных PHP-классов EE_FrameWork при разработке контроллера, модели, хука или сервиса. Используй для доступа к моделям, свойствам, представлению, кешу, файлам, журналу и защите форм и подключению добровольной аналитики внутри приложения.
 ---
 
 # Выбор классов EE_FrameWork
 
-<!-- @ee-align 257 | @ee-flow 11>3>8 -->
+<!-- @ee-align 257 | @ee-flow 11>3>8 | @ee-intent map opt-in analytics to the existing settings interface -->
 
 Выбери строку по задаче, открой исходник и найди вызов этого метода в `app/` или `classes/`. Для PHP-классов ниже используется пространство имён `classes\system`.
 
@@ -16,6 +16,7 @@ description: Выбор и вызов штатных PHP-классов EE_Frame
 | Получить схему или значения свойств | Для схемы создай экземпляр `ContentApiService`. Метод `getEntitySchema('page', $categoryId, 'RU')` принимает ID категории страницы. Для `'category'` передай ID типа категории. Для чтения значения по проектному ключу используй `ContentBindingService::read($key, $languageCode)`. [Сервис схемы](../../../classes/system/ContentApiService.php), [сервис привязок](../../../classes/system/ContentBindingService.php) |
 | Обработать результат операции | Для методов, возвращающих `OperationResult`, проверь `$result->isSuccess()` перед чтением `$result->getData()`. В контроллере для штатного уведомления есть `$this->notifyOperationResult($result)`. [OperationResult](../../../classes/system/OperationResult.php), [пример в админке](../../../app/admin/ImportTrait.php) |
 | Передать данные шаблону | В контроллере передай значение через `$this->view->set($name, $value)`, получи HTML через `$this->view->read($templateName)`. [View](../../../classes/system/view.php) |
+| Подключить Метрику по отдельному выбору | В `C_afterGetStandardViews` передай в текущие настройки результат `AnalyticsChoice::render($view, $config, true)`. Если на сайте уже есть выбор, подключи `AnalyticsChoice::script()` и адаптер хранилища. Проверь отзыв в двух вкладках и отсутствие запроса до выбора. Не связывай с обязательными документами. [Класс](../../../classes/system/AnalyticsChoice.php), [примеры и проверка](../../../custom/docs/20_AnalyticsChoice.md) |
 | Получить перевод интерфейса и подключить строки для JS | Используй `Lang::get($key, $default)`. Для JS зарегистрируй пакет по инструкции [ee-localization](../ee-localization/SKILL.md). [Lang](../../../classes/system/Lang.php) |
 | Расширить поведение | Для события вызови `Hook::run($key, ...$args)`. Для изменения данных используй результат `$value = Hook::filter($key, $value, ...$args)`. [Hook](../../../classes/system/Hook.php), [пример фильтра](../../../app/docs/index.php) |
 | Прочитать кеш | У экземпляра `CacheManager` вызови `$hit = $cache->isCached($param)`. При `$hit !== false` прочитай содержимое через `$cache->getCache($hit)`. При промахе сохрани результат через `$cache->setCache($content, $param)`. [CacheManager](../../../classes/system/CacheManager.php) |

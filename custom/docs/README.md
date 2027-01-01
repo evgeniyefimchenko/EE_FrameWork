@@ -1,5 +1,7 @@
 # EE_FrameWork: карта документации
 
+<!-- @ee-align 257 | @ee-flow 11>3>8 | @ee-intent link the optional analytics integration guide -->
+
 EE_FrameWork — это PHP-фреймворк с явным front controller, MVC-ядром, встроенным административным контуром и расширением через `custom/` без правок ядра.
 
 Эта документация написана для разработчика, который:
@@ -35,6 +37,7 @@ EE_FrameWork — это PHP-фреймворк с явным front controller, M
 20. [Приём оплаты](17_Payments.md)
 21. [Проектные модули](18_ProjectModules.md)
 22. [Локализация интерфейса и контента](19_Localization.md)
+23. [Добровольное подключение Метрики](20_AnalyticsChoice.md)
 
 ## Что важно понять про EE_FrameWork сразу
 

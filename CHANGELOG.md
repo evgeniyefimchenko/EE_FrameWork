@@ -1,8 +1,14 @@
 # Changelog
 
-## v6.2.2 - 2026-12-30
+## v6.3.0 - 2027-01-01
 
 <!-- @ee-align 257 | @ee-flow 11>3>8 | @ee-intent keep source annotations out of browser responses -->
+
+- Added optional AnalyticsChoice v1 for an existing settings panel, with RU/EN controls, a storage adapter and a standalone local JS build. No default loading, database migration or registration changes.
+- Isolated the counter, limited page views and goals to explicit mappings, and added withdrawal across tabs. A server-backed grant requires confirmation.
+- Added intercepted browser tests and an upgrade check from 6.2.2. See [integration, limits and checksum](custom/docs/20_AnalyticsChoice.md).
+
+## v6.2.2 - 2026-12-30
 
 - Removed source annotations from rendered documentation and distributed browser scripts. Original sources remain in Git. Fresh installs require no JavaScript build.
 - Restricted direct access to source documents in Apache and the documented nginx configuration. Versioned the user editor script.

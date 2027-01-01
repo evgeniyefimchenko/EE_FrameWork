@@ -1,0 +1,3 @@
+# @ee-align 257 | @ee-flow 11>3>8 | @ee-intent keep the standalone release checksum stable across platforms
+inc/browser-src/ee-analytics-choice.js text eol=lf
+assets/js/ee-analytics-choice.js text eol=lf

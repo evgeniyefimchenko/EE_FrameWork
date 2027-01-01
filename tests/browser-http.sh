@@ -20,7 +20,7 @@ free_port() {
 
 verify_server() {
     local url="http://127.0.0.1:$1" path status pass
-    local scripts=(app/admin/js/edit_user.js app/admin/js/filters_panel.js assets/js/plugins/ee_show_table.js)
+    local scripts=(app/admin/js/edit_user.js app/admin/js/filters_panel.js assets/js/plugins/ee_show_table.js assets/js/ee-analytics-choice.js)
     local private=(README.md AGENTS.md CHANGELOG.md .gitignore .github/workflows/release.yml
         .agents/skills/ee-core-classes/SKILL.md custom/docs/17_Payments.md tests/release.sh)
     for path in "${scripts[@]}"; do private+=("inc/browser-src/${path##*/}"); done

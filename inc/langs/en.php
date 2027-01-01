@@ -5,8 +5,18 @@
  * Содержит языковые строки для английской локализации интерфейса EE_FrameWork.
  * /inc/langs/EN.php
  */
-// @ee-align 257 | @ee-flow 11>3>8
+// @ee-align 257 | @ee-flow 11>3>8 | @ee-intent provide English labels for every analytics choice state
 $lang = [
+    'sys.analytics_choice_title' => 'Yandex Metrica',
+    'sys.analytics_choice_description' => 'With your permission, Yandex Metrica will collect site visit statistics. You can change your choice here at any time.',
+    'sys.analytics_choice_grant' => 'Allow',
+    'sys.analytics_choice_deny' => 'Decline',
+    'sys.analytics_choice_revoke' => 'Withdraw consent',
+    'sys.analytics_choice_unknown' => 'You have not made a choice yet.',
+    'sys.analytics_choice_granted' => 'You allowed analytics.',
+    'sys.analytics_choice_denied' => 'You declined analytics.',
+    'sys.analytics_choice_revoked' => 'You withdrew consent.',
+    'sys.analytics_choice_error' => 'Your choice could not be saved. Please try again.',
     'sys.category_group' => 'Group',
     'sys.category_groups' => 'Category groups',
     'sys.category_group_all' => 'All categories',

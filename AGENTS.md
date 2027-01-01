@@ -16,7 +16,7 @@
 
 Запусти `php tests/ee-alignment.php`. Для локальной схемы укажи `--svg=properties`, `--svg=model`, `--svg=access`, `--svg=payments` или `--svg=admin-payments`. SVG выводится в stdout. Не размещай его на сайте. Проверки свойств, переноса, прав и денежных операций выполняет `tests/release.sh` на отдельных установках.
 
-Для `edit_user.js`, `filters_panel.js` и `ee_show_table.js` редактируй только исходники в `inc/browser-src/`. Затем локально выполни `php tests/browser-assets.php --build` и добавь в коммит исходники вместе с готовыми JS. Команда без параметров проверяет совпадение. При чистой установке сборка не нужна. Не помещай служебные метки в файлы, доступные браузеру.
+Для `edit_user.js`, `filters_panel.js`, `ee_show_table.js` и `ee-analytics-choice.js` редактируй только исходники в `inc/browser-src/`. Затем локально выполни `php tests/browser-assets.php --build` и добавь в коммит исходники вместе с готовыми JS. Команда без параметров проверяет совпадение. При чистой установке сборка не нужна. Не помещай служебные метки в файлы, доступные браузеру.
 
 ## Навыки EE_FrameWork
 

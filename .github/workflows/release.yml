@@ -1,4 +1,4 @@
-# @ee-align 257 | @ee-flow 11>3>8
+# @ee-align 257 | @ee-flow 11>3>8 | @ee-intent test opt-in analytics on an isolated upgrade and intercepted browser
 name: Framework release checks
 on: [push, pull_request, workflow_dispatch]
 permissions:
@@ -25,6 +25,7 @@ jobs:
       EE_DB_A: ee_release_a
       EE_DB_B: ee_release_b
       EE_DB_C: ee_release_c
+      EE_DB_D: ee_release_d
     steps:
       - uses: actions/checkout@v4
         with:
@@ -47,9 +48,11 @@ jobs:
           CREATE DATABASE ee_release_a CHARACTER SET utf8mb4;
           CREATE DATABASE ee_release_b CHARACTER SET utf8mb4;
           CREATE DATABASE ee_release_c CHARACTER SET utf8mb4;
+          CREATE DATABASE ee_release_d CHARACTER SET utf8mb4;
           GRANT ALL ON ee_release_a.* TO 'ee_release'@'%';
           GRANT ALL ON ee_release_b.* TO 'ee_release'@'%';
           GRANT ALL ON ee_release_c.* TO 'ee_release'@'%';
+          GRANT ALL ON ee_release_d.* TO 'ee_release'@'%';
           SQL
           work=$(mktemp -d)
           echo "EE_RELEASE_ROOT=$work" >>"$GITHUB_ENV"
@@ -66,6 +69,15 @@ jobs:
               --db-host="$EE_DB_HOST" --db-name="$database" --db-user="$EE_DB_USER" --db-pass="$EE_DB_PASSWORD" \
               --proto-language=RU --content-langs=RU,EN --json >"$work/$dir-install.json"
           done
+      - name: Verify isolated browser and upgrade from v6.2.2
+        run: |
+          set -euo pipefail
+          export EE_BROWSER_MODULES="$EE_RELEASE_ROOT/browser"
+          export EE_BROWSER_EXECUTABLE="$(command -v google-chrome)"
+          test -x "$EE_BROWSER_EXECUTABLE"
+          npm install --prefix "$EE_BROWSER_MODULES" --no-save --ignore-scripts --no-audit --no-fund playwright@1.58.0
+          node --test tests/analytics-choice-browser.mjs
+          bash tests/analytics-upgrade.sh "$EE_RELEASE_ROOT"
       - name: Verify fresh installations, role boundaries, model operations and independent restore
         env:
           EE_DIFF_BASE: ${{ github.event.before || github.event.pull_request.base.sha }}
