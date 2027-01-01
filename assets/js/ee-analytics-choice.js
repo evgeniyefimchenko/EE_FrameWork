@@ -14,13 +14,14 @@
     const day = 86400000;
     const subscribers = new Set();
     let config, adapter, key, current, frame, framePage, timer, channel;
-    let generation = 0, disabled = false, failed = false, suspended = false;
+    let generation = 0, disabled = false, failed = false, suspended = false, rechecking = false;
     let ready = Promise.resolve();
 
     function normalize(input) {
         if (input?.enabled !== true || !Number.isSafeInteger(input.counterId) || input.counterId < 1
             || !token(input.revision) || !token(input.scope) || !Number.isInteger(input.ttlDays)
             || input.ttlDays < 1 || input.ttlDays > 365 || !input.routes
+            || (input.strictNavigation !== undefined && typeof input.strictNavigation !== 'boolean')
             || typeof input.routes !== 'object' || Array.isArray(input.routes)) return null;
         const routes = Object.entries(input.routes);
         const goals = input.goals === undefined ? [] : input.goals;
@@ -30,7 +31,7 @@
         }
         return {
             counterId: input.counterId, revision: input.revision, scope: input.scope, ttlDays: input.ttlDays,
-            routes: Object.fromEntries(routes), goals: [...new Set(goals)],
+            routes: Object.fromEntries(routes), goals: [...new Set(goals)], strictNavigation: input.strictNavigation === true,
         };
     }
 
@@ -63,6 +64,7 @@
 
     function page() {
         if (!config || disabled || suspended || !Object.hasOwn(config.routes, location.pathname)) return null;
+        if (config.strictNavigation && (location.search || location.hash || document.referrer)) return null;
         return location.origin + config.routes[location.pathname];
     }
 
@@ -79,7 +81,8 @@
         el.srcdoc = '<!doctype html><meta name="referrer" content="no-referrer">'
             + '<meta http-equiv="Content-Security-Policy" content="default-src \'none\'; '
             + 'script-src \'unsafe-inline\' https://mc.yandex.ru/metrika/tag.js; '
-            + 'img-src https://mc.yandex.ru; connect-src https://mc.yandex.ru; worker-src \'none\'">'
+            + 'img-src https://mc.yandex.ru https://mc.yandex.com; '
+            + 'connect-src https://mc.yandex.ru https://mc.yandex.com; worker-src \'none\'">'
             + '<base href="' + url + '"><title></title><script>(' + provider.toString() + ')(...' + args + ')</script>';
         frame = el;
         framePage = url;
@@ -101,7 +104,7 @@
     }
 
     function get() {
-        if (!config || disabled) return 'unknown';
+        if (!config || disabled || rechecking) return 'unknown';
         if (negative(current)) return current.decision;
         return valid(current) ? 'granted' : 'unknown';
     }
@@ -119,6 +122,7 @@
 
     function refresh() {
         if (!config) return;
+        if (rechecking) return stop();
         const url = page();
         if (get() !== 'granted' || !url || !document.body || window.ym) {
             stop();
@@ -136,6 +140,7 @@
     }
 
     function update(value, error = false) {
+        rechecking = false;
         const before = current?.decision || 'unknown';
         current = negative(value) || valid(value) ? {...value} : null;
         failed = error;
@@ -160,6 +165,8 @@
     // An explicit local veto takes precedence over a stale grant in a remote store.
     async function read() {
         if (disabled) return;
+        rechecking = true;
+        stop();
         const attempt = ++generation;
         try {
             const local = JSON.parse(localStorage.getItem(key));
@@ -171,7 +178,7 @@
     }
 
     async function grant() {
-        if (disabled || !config || window.ym) return false;
+        if (disabled || !config || window.ym || rechecking || suspended) return false;
         if (get() === 'granted') return true;
         const attempt = ++generation;
         const value = record('granted');
@@ -230,8 +237,7 @@
         key = 'ee:analytics:yandex-metrica:v1:' + config.scope + ':' + config.counterId;
         window.addEventListener('storage', event => {
             if (event.key === key || event.key === null) {
-                stop();
-                read();
+                ready = read();
             }
         });
         try {
@@ -243,11 +249,12 @@
                 }
             };
         } catch { /* The storage event also works in browsers without BroadcastChannel. */ }
-        window.addEventListener('pagehide', () => { suspended = true; stop(); });
+        window.addEventListener('pagehide', () => { ++generation; suspended = true; stop(); });
         window.addEventListener('pageshow', event => {
-            if (event.persisted) { suspended = false; read(); }
+            if (event.persisted) { suspended = false; ready = read(); }
         });
         window.addEventListener('popstate', refresh);
+        window.addEventListener('hashchange', refresh);
         window.navigation?.addEventListener('currententrychange', refresh);
         document.addEventListener('visibilitychange', () => {
             if (!document.hidden) refresh();

@@ -29,7 +29,7 @@ const config = {
 };
 
 // Drain the queue as a delayed tag would, including Arguments objects.
-function mockTag() {
+function mockTag(watch) {
     let serviceWorker;
     try { serviceWorker = typeof navigator.serviceWorker; }
     catch (error) { serviceWorker = error.name; }
@@ -37,7 +37,17 @@ function mockTag() {
         referrer: document.referrer, base: document.baseURI, title: document.title, href: location.href, serviceWorker,
     }));
     const queued = Array.from(window.ym?.a || []);
-    window.ym = (...args) => console.log('ee-ym:' + JSON.stringify(args));
+    window.ym = (...args) => {
+        console.log('ee-ym:' + JSON.stringify(args));
+        if (!watch || args[1] !== 'hit') return;
+        // Exercise both CSP directives using the URL supplied by the actual hit.
+        for (const host of ['mc.yandex.ru', 'mc.yandex.com']) {
+            const url = 'https://' + host + '/watch/' + args[0] + '?page-url=' + encodeURIComponent(args[2]);
+            fetch(url, {mode: 'no-cors'});
+            const pixel = new Image();
+            pixel.src = url;
+        }
+    };
     for (const args of queued) window.ym(...args);
 }
 
@@ -84,11 +94,15 @@ function scenario(name, run) {
             errors.push('Unexpected WebSocket: ' + socket.url());
             return socket.close();
         });
-        async function open({path = '/', auto = false, before, holdTag} = {}) {
+        async function open({
+            path = '/', suffix = params, referer = origin + '/hiddenReferrer',
+            auto = false, before, holdTag, watch = false,
+        } = {}) {
             const page = await context.newPage();
             page.setDefaultTimeout(5000);
             const calls = [];
             const tags = [];
+            const watches = [];
             const environments = [];
             page.on('pageerror', error => errors.push(error.message));
             page.on('dialog', dialog => {
@@ -112,21 +126,31 @@ function scenario(name, run) {
                 if (request.url() === asset) {
                     return route.fulfill({contentType: 'application/javascript', body: source});
                 }
-                if (request.url() !== tag || request.resourceType() !== 'script') return block(route);
-                if (request.frame() === page.mainFrame()) errors.push('Tag in main frame');
+                const isWatch = watch && ['fetch', 'image'].includes(request.resourceType())
+                    && ['https://mc.yandex.ru', 'https://mc.yandex.com'].includes(url.origin)
+                    && url.pathname === '/watch/' + config.counterId;
+                if (!isWatch && (request.url() !== tag || request.resourceType() !== 'script')) return block(route);
+                if (request.frame() === page.mainFrame()) errors.push('Provider request in main frame');
                 const headers = await request.allHeaders();
-                if (headers.referer || headers.cookie || JSON.stringify(headers).includes('hidden')) {
-                    errors.push('Sensitive tag request');
+                if (headers.referer || headers.cookie || /hidden/i.test(JSON.stringify(headers) + request.url())) {
+                    errors.push('Sensitive provider request');
+                }
+                if (isWatch) {
+                    watches.push(request.resourceType() + ' ' + request.url());
+                    return route.fulfill({
+                        contentType: 'image/gif',
+                        body: Buffer.from('R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAUwAOw==', 'base64'),
+                    });
                 }
                 tags.push(request.url());
                 if (holdTag) await holdTag;
-                await route.fulfill({contentType: 'application/javascript', body: '(' + mockTag + ')()'});
+                await route.fulfill({contentType: 'application/javascript', body: '(' + mockTag + ')(' + watch + ')'});
             });
             if (before) await page.addInitScript(before);
-            await page.goto(origin + path + params, {referer: origin + '/hiddenReferrer'});
+            await page.goto(origin + path + suffix, {referer});
             assert.equal(await page.evaluate(() => window.EEAnalyticsChoice.version), '6.3.0');
             return {
-                page, calls, tags,
+                page, calls, tags, watches,
                 async start(options = config) {
                     await page.evaluate(async options => {
                         window.api = window.EEAnalyticsChoice.configure(options, window.adapter);
@@ -206,6 +230,32 @@ scenario('Keyboard choice, persisted refusal and withdrawal in the existing inte
     assert.equal(await page.locator('button').count(), 3);
 });
 
+scenario('Sandbox CSP permits sanitized fetch and pixel requests on both watch hosts only after grant', async open => {
+    const tab = await open({watch: true});
+    await tab.start();
+    await tab.stopped();
+    assert.deepEqual(tab.watches, []);
+    await tab.page.evaluate(() => window.api.grant());
+    await tab.viewed();
+    const expected = ['mc.yandex.com', 'mc.yandex.ru'].flatMap(host => {
+        const url = 'https://' + host + '/watch/123456?page-url=' + encodeURIComponent(origin + '/home');
+        return ['fetch ' + url, 'image ' + url];
+    }).sort();
+    await until(() => tab.watches.length >= expected.length, 'Missing fetch or pixel request on a watch host');
+    assert.deepEqual(tab.watches.toSorted(), expected);
+    await tab.page.evaluate(async () => {
+        await window.api.revoke();
+        await window.api.refresh();
+        await window.api.goal('contact');
+    });
+    await tab.stopped(1, 2);
+    await tab.page.reload();
+    await tab.start();
+    assert.equal(await tab.state(), 'revoked');
+    await tab.stopped(1, 2);
+    assert.deepEqual(tab.watches.toSorted(), expected);
+});
+
 scenario('One initialization, one sanitized view, allowed goal and change notifications', async open => {
     const tab = await open();
     const {page} = tab;
@@ -248,6 +298,67 @@ scenario('Only allowlisted SPA routes may activate the sandbox', async open => {
     await tab.viewed();
     await navigate('/about/private');
     await tab.page.evaluate(() => window.api.goal('contact'));
+    await tab.stopped(1, 2);
+});
+
+scenario('Strict navigation blocks a query, hash or referrer on startup and refresh', async open => {
+    const strict = {...config, strictNavigation: true};
+    for (const suffix of ['?hiddenQuery', '#hiddenHash']) {
+        const clean = await open({suffix: '', referer: ''});
+        assert.equal(await clean.page.evaluate(() => document.referrer), '');
+        await clean.start(strict);
+        await clean.page.evaluate(() => window.api.grant());
+        await clean.viewed();
+        await clean.page.evaluate(suffix => {
+            history.pushState(null, '', '/' + suffix);
+            window.api.refresh();
+        }, suffix);
+        await clean.stopped(1, 2);
+
+        const dirty = await open({suffix, referer: ''});
+        await dirty.start(strict);
+        assert.equal(await dirty.state(), 'granted');
+        await dirty.stopped();
+    }
+    const referred = await open({suffix: ''});
+    assert.equal(referred.page.url(), origin + '/');
+    assert.equal(await referred.page.evaluate(() => document.referrer), origin + '/hiddenReferrer');
+    await referred.start(strict);
+    assert.equal(await referred.state(), 'granted');
+    await referred.page.evaluate(() => window.api.refresh());
+    await referred.stopped();
+});
+
+scenario('BFCache restore stays stopped while the adapter rechecks a withdrawn grant', async open => {
+    const tab = await open();
+    const {page} = tab;
+    await page.evaluate(record => {
+        let reads = 0;
+        window.adapter = {
+            read: () => ++reads === 1 ? record : new Promise(resolve => {
+                window.finishRead = () => resolve({...record, decision: 'revoked'});
+            }),
+            write: async () => true,
+        };
+    }, choice());
+    await tab.start();
+    await tab.viewed();
+    await page.evaluate(() => window.dispatchEvent(new PageTransitionEvent('pagehide', {persisted: true})));
+    await tab.stopped(1, 2);
+    await page.evaluate(() => window.dispatchEvent(new PageTransitionEvent('pageshow', {persisted: true})));
+    await page.waitForFunction(() => Boolean(window.finishRead));
+    assert.equal(await page.evaluate(() => {
+        document.dispatchEvent(new Event('visibilitychange'));
+        window.api.refresh();
+        return window.api.goal('contact');
+    }), false);
+    assert.equal(await tab.state(), 'unknown');
+    await tab.stopped(1, 2);
+    await page.evaluate(async () => {
+        window.finishRead();
+        await window.api.ready;
+    });
+    assert.equal(await tab.state(), 'revoked');
     await tab.stopped(1, 2);
 });
 

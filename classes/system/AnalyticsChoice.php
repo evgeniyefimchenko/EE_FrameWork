@@ -54,6 +54,7 @@ final class AnalyticsChoice {
             || !self::validToken($revision) || !self::validToken($scope)
             || !is_int($ttlDays) || $ttlDays < 1 || $ttlDays > 365
             || !is_array($routes) || $routes === []
+            || (array_key_exists('strictNavigation', $config) && !is_bool($config['strictNavigation']))
             || !is_array($goals) || !array_is_list($goals)) {
             return null;
         }
@@ -76,6 +77,7 @@ final class AnalyticsChoice {
             'ttlDays' => $ttlDays,
             'routes' => $routes,
             'goals' => $goals,
+            ...array_intersect_key($config, ['strictNavigation' => true]),
         ];
     }
 

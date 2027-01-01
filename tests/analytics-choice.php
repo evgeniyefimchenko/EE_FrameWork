@@ -58,6 +58,7 @@ $view = new View();
 $check(preg_replace('/<!--.*?-->/s', '', AnalyticsChoice::render($view, [], true)) === '', 'Missing configuration rendered content.');
 foreach ([
     ['enabled' => false], ['enabled' => 1], ['counterId' => 0], ['counterId' => '123'],
+    ['strictNavigation' => 1], ['strictNavigation' => null],
     ['counterId' => 9007199254740992], ['scope' => "test\n"], ['revision' => str_repeat('x', 65)],
     ['scope' => '"><script>'], ['ttlDays' => 0], ['ttlDays' => 366], ['ttlDays' => 1.5],
     ['routes' => []], ['routes' => ['/']], ['routes' => ['/' => '/news?user=42']],
@@ -69,6 +70,8 @@ foreach ([
     $check(preg_replace('/<!--.*?-->/s', '', $html) === '', 'Accepted invalid ' . array_key_first($invalid));
 }
 
+$check(str_contains(AnalyticsChoice::render($view, $config + ['strictNavigation' => true]), 'strictNavigation&quot;:true'),
+    'Strict navigation policy was lost.');
 $script = AnalyticsChoice::script();
 $check($script === '<script defer src="/assets/js/ee-analytics-choice.js?v=' . ENV_VERSION_CORE . '"></script>',
     'The adapter must receive only the local API.');

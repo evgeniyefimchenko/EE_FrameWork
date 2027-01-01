@@ -73,11 +73,10 @@ jobs:
         run: |
           set -euo pipefail
           export EE_BROWSER_MODULES="$EE_RELEASE_ROOT/browser"
-          export EE_BROWSER_EXECUTABLE="$(command -v google-chrome)"
-          test -x "$EE_BROWSER_EXECUTABLE"
-          npm install --prefix "$EE_BROWSER_MODULES" --no-save --ignore-scripts --no-audit --no-fund playwright@1.58.0
-          node --test tests/analytics-choice-browser.mjs
           bash tests/analytics-upgrade.sh "$EE_RELEASE_ROOT"
+          npm install --prefix "$EE_BROWSER_MODULES" --no-save --ignore-scripts --no-audit --no-fund playwright@1.58.0
+          "$EE_BROWSER_MODULES/node_modules/.bin/playwright" install chromium --only-shell
+          node --test tests/analytics-choice-browser.mjs
       - name: Verify fresh installations, role boundaries, model operations and independent restore
         env:
           EE_DIFF_BASE: ${{ github.event.before || github.event.pull_request.base.sha }}
