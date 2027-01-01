@@ -1,7 +1,8 @@
 <?php if (!defined('ENV_SITE')) exit(header('Location: /', true, 301)); ?>
-<?php // @ee-align 257 | @ee-flow 11>3>8 | @ee-intent offer configured registration methods ?>
+<?php // @ee-align 257 | @ee-flow 11>3>8 | @ee-intent defer browser-specific registration tokens outside shared page cache ?>
 <?php
 $siteContent = is_array($siteContent ?? null) ? $siteContent : [];
+$registrationTokens = [];
 $authContent = is_array($siteContent['auth']['registration'] ?? null) ? $siteContent['auth']['registration'] : [];
 $legalContent = is_array($siteContent['legal'] ?? null) ? $siteContent['legal'] : [];
 $linkContent = is_array($siteContent['links'] ?? null) ? $siteContent['links'] : [];
@@ -48,7 +49,9 @@ $personalDataConsentUrl = trim((string) ($linkContent['personal_data_consent_url
                     <h2><?= htmlspecialchars((string) ($authContent['form_title'] ?? 'Регистрация пользователя'), ENT_QUOTES, 'UTF-8') ?></h2>
                     <p class="ee-auth-card-subtitle"><?= htmlspecialchars((string) ($authContent['form_subtitle'] ?? 'Создайте один аккаунт для работы с вашими объектами на платформе.'), ENT_QUOTES, 'UTF-8') ?></p>
 
-                    <form id="reg_form" method="post" accept-charset="UTF-8" novalidate>
+                    <form id="reg_form" action="/register" method="post" accept-charset="UTF-8" novalidate data-operation-csrf="">
+                        <input type="hidden" name="csrf" value="">
+                        <input type="hidden" name="operation_key" value="">
                         <div class="ee-auth-honeypot" aria-hidden="true">
                             <label for="reg_company_name">Компания</label>
                             <input id="reg_company_name" class="form-control" type="text" name="company_name" value="" tabindex="-1" autocomplete="off">
@@ -88,8 +91,9 @@ $personalDataConsentUrl = trim((string) ($linkContent['personal_data_consent_url
                                 <a href="<?= htmlspecialchars($personalDataConsentUrl, ENT_QUOTES, 'UTF-8') ?>" target="_blank" rel="noopener"><?= htmlspecialchars((string) ($legalContent['open_document_label'] ?? ($lang['sys.open_document'] ?? 'Открыть документ')), ENT_QUOTES, 'UTF-8') ?></a>
                             </label>
                         </div>
-                        <button class="btn btn-default btn-register" type="submit"><?= htmlspecialchars((string) $lang['sys.sign_up'], ENT_QUOTES, 'UTF-8') ?></button>
+                        <button class="btn btn-default btn-register" type="submit" disabled><?= htmlspecialchars((string) $lang['sys.sign_up'], ENT_QUOTES, 'UTF-8') ?></button>
                     </form>
+                    <?php require __DIR__ . '/v_registration_actions.php'; ?>
 
                     <?php require __DIR__ . '/v_auth_provider_links.php'; ?>
 

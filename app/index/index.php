@@ -1,5 +1,5 @@
 <?php
-// @ee-align 257 | @ee-flow 11>3>8 | @ee-intent route public sign-in and account confirmation
+// @ee-align 257 | @ee-flow 11>3>8 | @ee-intent bind registration to the browser and redirect only an established session
 
 use classes\system\ControllerBase;
 use classes\system\AccessPolicy;
@@ -12,7 +12,6 @@ use classes\system\AuthSessionService;
 use classes\system\Constants;
 use classes\system\EntityPublicUrlService;
 use classes\system\LegalConsentService;
-use classes\system\Logger;
 use classes\helpers\ClassMail;
 use classes\system\Hook;
 use custom\legal\LegalDocumentService;
@@ -213,10 +212,21 @@ class ControllerIndex Extends ControllerBase {
         if ($params) {
             SysClass::handleRedirect();
         }
+        // A project may cache its standalone view. Issue its form tokens outside that HTML.
+        if (($_GET['registration_tokens'] ?? null) === '1') {
+            if (($_SERVER['REQUEST_METHOD'] ?? '') !== 'GET' || !SysClass::isAjaxRequestFromSameSite()) {
+                http_response_code(403);
+                $this->registrationReply('operation_invalid', $this->lang['sys.registration_expired']);
+                return;
+            }
+            $this->registrationReply('ready', extra: $this->registrationTokens());
+            return;
+        }
         $this->users->getAdminProfile(); // Если профиля администратора нет, он будет создан из bootstrap-конфига проекта
         /* view */
         $this->getStandardViews();
         if ($this->view->get('new_user') || !$this->logged_in) {
+            $this->view->set('registrationTokens', $this->registrationTokens());
             $this->html = $this->view->read('v_login_form', false);
         } else {
             /* Уже авторизован */
@@ -224,12 +234,12 @@ class ControllerIndex Extends ControllerBase {
         }
         /* layouts */
         $loginRegisterJs = $_SERVER['DOCUMENT_ROOT'] . $this->getPathController() . '/js/login-register.js';
-        $loginRegisterJsVersion = is_file($loginRegisterJs) ? (string) filemtime($loginRegisterJs) : (string) time();
+        $loginRegisterJsVersion = rawurlencode((string) ENV_VERSION_CORE) . (is_file($loginRegisterJs) ? '.' . filemtime($loginRegisterJs) : '');
         $loginRegisterCss = $_SERVER['DOCUMENT_ROOT'] . $this->getPathController() . '/css/login-register.css';
         $loginRegisterCssVersion = is_file($loginRegisterCss) ? (string) filemtime($loginRegisterCss) : (string) time();
         $this->parameters_layout['lang_packages'][] = 'auth';
         $this->parameters_layout["add_script"] .= '<script src="' . $this->getPathController() . '/js/login-register.js?v=' . $loginRegisterJsVersion . '" type="text/javascript"></script>';
-        $this->parameters_layout["add_script"] .= '<script>$(document).ready(function () { if (typeof openLoginModal === "function") { openLoginModal(); } });</script>';
+        $this->parameters_layout["add_script"] .= '<script>$(document).ready(function () { if (new URLSearchParams(location.search).get("register") === "1") { openRegisterModal(); } else { openLoginModal(); } });</script>';
         $this->parameters_layout["add_style"] .= '<link rel="stylesheet" type="text/css" href="' . $this->getPathController() . '/css/login-register.css?v=' . $loginRegisterCssVersion . '"/>';
         $this->parameters_layout["title"] = ENV_SITE_NAME;
         $this->parameters_layout["description"] = ENV_SITE_DESCRIPTION . ' - ' . (string) ($this->lang['sys.login_registration_form'] ?? 'Login / registration form');
@@ -289,100 +299,162 @@ class ControllerIndex Extends ControllerBase {
         SysClass::handleRedirect(301, '/');
     }
 
-    /**
-     * Регистрация пользователя после заполнения формы AJAX
-     */
-    public function register($params = null) {
-        if ($params || !SysClass::isAjaxRequestFromSameSite()) {
-            die(json_encode(array('error' => 'it`s a lie')));
+    private function registrationTokens(): array {
+        return [
+            'csrf' => CsrfService::tokenForUrl('/register'),
+            'operation_csrf' => CsrfService::tokenForUrl('/registration_operation'),
+            'resend_csrf' => CsrfService::tokenForUrl('/activation_resend'),
+        ];
+    }
+
+    private function registrationReply(string $status, string $error = '', string $message = '', string $redirect = '', array $extra = []): void {
+        header('Cache-Control: no-store');
+        header('Content-Type: application/json; charset=utf-8');
+        echo json_encode(compact('status', 'error', 'message', 'redirect') + $extra, JSON_UNESCAPED_UNICODE);
+    }
+
+    private function acceptRegistrationPost($params, string $path): bool {
+        if (($_SERVER['REQUEST_METHOD'] ?? '') !== 'POST') {
+            header('Allow: POST');
+            http_response_code(405);
+        } elseif (!$params && SysClass::isAjaxRequestFromSameSite() && is_string($_POST['csrf'] ?? null)
+            && CsrfService::isValidForUrl($path, $_POST['csrf'])) {
+            return true;
+        } else {
+            http_response_code(403);
         }
-        $json = [];
-        $json['error'] = '';
-        $json['message'] = '';
-        $json['status'] = '';
-        $json['redirect'] = '';
-        $postData = SysClass::ee_cleanArray($_POST);
-        $email = trim($postData['email']);
-        $pass = trim($postData['password']);
-        $conf_pass = trim($postData['password_confirmation']);
-        $consentFlags = LegalConsentService::getSubmittedFlags($postData);
-        if (!SysClass::validEmail($email)) {
-            $json['error'] .= $this->lang['sys.invalid_mail_format'];
+        $this->registrationReply('operation_invalid', $this->lang['sys.registration_expired']);
+        return false;
+    }
+
+    // Regenerating the PHP session ID keeps the nonce and the per-route CSRF tokens.
+    private function registrationContext(bool $issue = false): string {
+        $nonce = Session::get('registration_context');
+        if (is_string($nonce) && preg_match('/\A[a-f0-9]{64}\z/', $nonce)) {
+            return $nonce;
         }
-        if ($pass !== $conf_pass) {
-            $json['error'] .= $this->lang['sys.password_mismatch'];
+        if (!$issue || session_status() !== PHP_SESSION_ACTIVE) {
+            return '';
         }
-        if (!$json['error'] && mb_strlen($pass) < 5) {
-            $json['error'] .= $this->lang['sys.password_too_short'];
+        $nonce = bin2hex(random_bytes(32));
+        return Session::set('registration_context', $nonce) ? $nonce : '';
+    }
+
+    public function registration_operation($params = null): void {
+        if (!$this->acceptRegistrationPost($params, '/registration_operation')) {
+            return;
         }
-        if (!$json['error']) {
-            $missingConsentKeys = LegalConsentService::getMissingRequiredKeys($postData);
-            if ($missingConsentKeys !== []) {
-                $messages = [];
-                if (in_array('privacy_policy_accepted', $missingConsentKeys, true)) {
-                    $messages[] = $this->lang['sys.privacy_policy_acceptance_required'] ?? 'Необходимо принять Политику в отношении обработки персональных данных.';
+        try {
+            $context = $this->registrationContext(true);
+            $key = $context === '' ? '' : (new AuthService())->issueRegistrationOperation('local', $context);
+        } catch (\Throwable) {
+            $key = '';
+        }
+        if (!preg_match('/\A[a-f0-9]{64}\z/', $key)) {
+            $this->registrationReply('operation_invalid', $this->lang['sys.registration_unavailable']);
+            return;
+        }
+        $this->registrationReply('ready', extra: ['operation_key' => $key]);
+    }
+
+    private function registrationEmail(): string {
+        $email = is_string($_POST['email'] ?? null) ? trim($_POST['email']) : '';
+        return SysClass::validEmail($email) && mb_strlen($email) <= 255 && preg_match('/[\s\x00-\x1f\x7f]/u', $email) === 0
+            ? $email : '';
+    }
+
+    public function activation_resend($params = null): void {
+        if (!$this->acceptRegistrationPost($params, '/activation_resend')) {
+            return;
+        }
+        $email = $this->registrationEmail();
+        if ($email !== '') {
+            try {
+                (new AuthService())->requestActivationResend($email);
+            } catch (\Throwable) {
+                // The public response must reveal neither eligibility nor delivery status.
+            }
+        }
+        $this->registrationReply('activation_requested', message: $this->lang['sys.activation_resend_requested']);
+    }
+
+    public function register($params = null): void {
+        if (!$this->acceptRegistrationPost($params, '/register')) {
+            return;
+        }
+        $key = $_POST['operation_key'] ?? null;
+        $context = $this->registrationContext();
+        if (!is_string($key) || !preg_match('/\A[a-f0-9]{64}\z/', $key) || $context === '') {
+            $this->registrationReply('operation_invalid', $this->lang['sys.registration_expired']);
+            return;
+        }
+        $email = $this->registrationEmail();
+        $pass = is_string($_POST['password'] ?? null) ? SysClass::ee_cleanString($_POST['password']) : '';
+        $confirmation = is_string($_POST['password_confirmation'] ?? null) ? SysClass::ee_cleanString($_POST['password_confirmation']) : '';
+        if ($email === '') {
+            $this->registrationReply('invalid_email', $this->lang['sys.invalid_mail_format']);
+            return;
+        }
+        if ($pass !== $confirmation || mb_strlen($pass) < 5) {
+            $this->registrationReply('invalid_password', $this->lang[$pass !== $confirmation ? 'sys.password_mismatch' : 'sys.password_too_short']);
+            return;
+        }
+        $consents = LegalConsentService::getSubmittedFlags([
+            'privacy_policy_accepted' => ($_POST['privacy_policy_accepted'] ?? null) === '1',
+            'personal_data_consent_accepted' => ($_POST['personal_data_consent_accepted'] ?? null) === '1',
+        ]);
+        $missing = LegalConsentService::getMissingRequiredKeys($consents);
+        if ($missing !== []) {
+            $this->registrationReply('consent_required', $this->buildConsentErrorMessage($missing));
+            return;
+        }
+        try {
+            $result = (new AuthService())->registerLocalUser($email, $pass, $consents, $key, 'local', $context);
+        } catch (\Throwable) {
+            $result = ['status' => 'registration_unknown'];
+        }
+        $status = $result['status'] ?? '';
+        $errors = [
+            'email_taken' => 'sys.registration_email_taken',
+            'invalid_email' => 'sys.invalid_mail_format',
+            'invalid_password' => 'sys.password_too_short',
+            'consent_required' => 'sys.required_consents_missing',
+            'operation_invalid' => 'sys.registration_expired',
+            'registration_conflict' => 'sys.registration_conflict',
+            'registration_failed' => 'sys.registration_failed',
+        ];
+        if (isset($errors[$status])) {
+            $this->registrationReply($status, $this->lang[$errors[$status]]);
+            return;
+        }
+        if (($result['account'] ?? '') !== 'created') {
+            $this->registrationReply('registration_unknown', $this->lang['sys.registration_unknown']);
+            return;
+        }
+        // Never forward the service payload wholesale. A replay conveys no login authority.
+        $state = array_intersect_key($result, array_flip(['account', 'activation', 'mail', 'session', 'replayed', 'next']));
+        switch ($status) {
+            case 'registered_pending_activation':
+                $this->registrationReply($status, message: $this->lang['sys.registration_pending'], extra: $state);
+                return;
+            case 'registered_activation_mail_failed':
+                $this->registrationReply($status, $this->lang['sys.registration_mail_failed'], extra: $state);
+                return;
+            case 'registered_active':
+                if (($state['replayed'] ?? null) === false && ($state['session'] ?? '') === 'established'
+                    && ($state['next'] ?? '') === 'continue' && (int) ($result['user_id'] ?? 0) > 0) {
+                    $redirect = $this->getFrontAuthorizedLandingUrlForUserId((int) $result['user_id']);
+                    $this->registrationReply($status, '', $this->lang['sys.welcome'] . '!', $redirect, $state);
+                    return;
                 }
-                if (in_array('personal_data_consent_accepted', $missingConsentKeys, true)) {
-                    $messages[] = $this->lang['sys.personal_data_consent_required'] ?? 'Необходимо дать согласие на обработку персональных данных.';
-                }
-                $json['error'] .= implode(' ', $messages);
-            }
+                $this->registrationReply($status, message: $this->lang['sys.registration_login'], extra: $state);
+                return;
+            case 'registered_session_failed':
+                $this->registrationReply($status, $this->lang['sys.registration_session_failed'], extra: $state);
+                return;
+            default:
+                $this->registrationReply('registration_unknown', $this->lang['sys.registration_unknown']);
         }
-        if (!$json['error']) {
-            $result = (new AuthService())->registerLocalUser($email, $pass, $consentFlags);
-            $json['status'] = (string) ($result['status'] ?? '');
-            switch ($json['status']) {
-                case 'email_taken':
-                    $json['error'] = $this->lang['sys.the_mail_is_already_busy'];
-                    break;
-                case 'invalid_email':
-                    $json['error'] = $this->lang['sys.invalid_mail_format'];
-                    break;
-                case 'consent_required':
-                    $json['error'] = $this->lang['sys.required_consents_missing'] ?? 'Для регистрации необходимо принять обязательные документы.';
-                    break;
-                case 'registered_pending_activation':
-                    $json['message'] = $this->lang['sys.verify_email'];
-                    break;
-                case 'registered_activation_mail_failed':
-                    $json['error'] = $this->lang['sys.email_sending_error'];
-                    break;
-                case 'registered_active':
-                    $json['message'] = $this->lang['sys.welcome'] . '!';
-                    $json['redirect'] = $this->getFrontAuthorizedLandingUrlForUserId((int) ($result['user_id'] ?? 0));
-                    break;
-                default:
-                    $json['error'] = $this->lang['sys.db_registration_error'];
-                    break;
-            }
-        }
-        $json['error'] = $json['error'] ? $json['error'] : '';
-        if ($json['error'] != '') {
-            $status = (string) ($json['status'] ?? '');
-            $isValidationRejection = $status === '';
-            if (in_array($status, ['invalid_email', 'email_taken', 'consent_required'], true) || $isValidationRejection) {
-                Logger::info('auth', 'Регистрация отклонена валидацией', [
-                    'status' => $status,
-                    'email' => $email,
-                ], [
-                    'initiator' => 'register',
-                    'details' => $json['error'],
-                    'include_trace' => false,
-                ]);
-            } elseif ($status === 'registered_activation_mail_failed') {
-                Logger::warning('auth', 'Регистрация создана, но письмо активации не отправлено', [
-                    'status' => $status,
-                    'email' => $email,
-                ], [
-                    'initiator' => 'register',
-                    'details' => $json['error'],
-                    'include_trace' => false,
-                ]);
-            } else {
-                SysClass::preFile('index_error', 'register', 'Ошибка регистрации', ['error' => $json['error'], 'email' => $email]);
-            }
-        }
-        echo json_encode($json, JSON_UNESCAPED_UNICODE);
     }
 
     /**
@@ -400,15 +472,27 @@ class ControllerIndex Extends ControllerBase {
         $result = (new AuthService())->activateByToken($token);
         if (($result['status'] ?? '') === 'activation_completed') {
             $userId = (int) ($result['user_id'] ?? 0);
+            $redirect = '/show_login_form';
+            $message = $this->lang['sys.activation_login_required'];
             if ($userId > 0) {
-                AuthSessionService::establishSession($userId);
-                $email = $this->users->getUserEmail($userId);
-                if ($email) {
-                    ClassMail::sendMail($email, '', 'account_activated');
+                try {
+                    $landing = $this->getFrontAuthorizedLandingUrlForUserId($userId);
+                    AuthSessionService::establishSession($userId);
+                    $redirect = $landing;
+                    $message = $this->lang['sys.successfully_activated'];
+                } catch (\Throwable) {
+                    // Activation is already committed. Offer a regular sign-in.
+                }
+                try {
+                    $email = $this->users->getUserEmail($userId);
+                    if ($email) {
+                        ClassMail::sendMail($email, '', 'account_activated');
+                    }
+                } catch (\Throwable) {
+                    // The optional notification cannot undo activation or sign-in.
                 }
             }
-            $this->renderAuthMessagePage($this->lang['sys.authorization'], $this->lang['sys.successfully_activated'],
-                ENV_URL_SITE . $this->getFrontAuthorizedLandingUrlForUserId($userId));
+            $this->renderAuthMessagePage($this->lang['sys.authorization'], $message, ENV_URL_SITE . $redirect);
             return;
         }
 

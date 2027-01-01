@@ -42,6 +42,7 @@ function shakeOrFadeModal(message, isSuccess = false) {
  */
 function showModalWithContent(title, contentClassToShow) {
     $('.modal-title').text(title);
+    $('#loginModal .login-modal-subtitle').toggle(title === MODAL_TITLE_LOG_IN);
     $('.loginBox, .login-footer, .registerBox, .register-footer, .PasswordRecoveryBox, .recovery-footer').hide();
     $(contentClassToShow).show();
     $('#auth-feedback').removeClass('is-success is-error is-visible').empty();
@@ -62,6 +63,7 @@ function openLoginModal() {
  */
 function openRegisterModal() {
     showModalWithContent(MODAL_TITLE_SIGN_UP, '.registerBox, .register-footer');
+    $('#reg_form').trigger('registration:open');
 }
 
 /**
@@ -98,9 +100,7 @@ function performAjaxRequest(url, data, successCallback) {
         'POST',
         'json',
         successCallback,
-        function (jqXHR, textStatus, errorThrown) {
-            console.error("AJAX request failed:", textStatus, errorThrown);
-            console.error("Response details:", jqXHR.status, jqXHR.responseText);
+        function () {
             const fallbackMessage = AppCore.getLangVar('sys.server_request_error') || 'Server request error.';
             shakeOrFadeModal(fallbackMessage);
         }
@@ -109,7 +109,7 @@ function performAjaxRequest(url, data, successCallback) {
 
 function isValidEmail(value) {
     const email = String(value || '').trim();
-    return /^([a-zа-яё0-9_\.-])+@[a-zа-яё0-9-]+\.([a-zа-яё]{2,4}\.)?[a-zа-яё]{2,4}$/i.test(email);
+    return email.length <= 255 && /^[^\s@\x00-\x1f\x7f]+@[^\s@\x00-\x1f\x7f]+\.[^\s@\x00-\x1f\x7f]+$/.test(email);
 }
 
 function getTrimmedValue(selector) {
@@ -143,7 +143,7 @@ function validateRegisterForm() {
     if (!isValidEmail(email)) {
         return AppCore.getLangVar('sys.invalid_mail_format') || 'Неверный формат почты';
     }
-    if (password.length < 5) {
+    if (Array.from(password).length < 5) {
         return AppCore.getLangVar('sys.password_too_short') || 'Пароль слишком короткий';
     }
     if (password !== confirmation) {
@@ -171,7 +171,134 @@ function validateRecoveryForm() {
     return '';
 }
 
+// A transport failure may follow a committed registration. Keep the key for an explicit retry.
+function registrationRequest(url, data) {
+    return new Promise((resolve) => {
+        AppCore.sendAjaxRequest(url, data || {}, data ? 'POST' : 'GET', 'json', resolve, function (xhr) {
+            resolve(xhr?.status === 403 || xhr?.status === 405 ? xhr.responseJSON : null);
+        });
+    });
+}
+
+function bindRegistration(form) {
+    const actions = document.getElementById('registration_actions');
+    const resend = document.getElementById('activation_resend_form');
+    const panel = document.getElementById('activation_resend_panel');
+    const refresh = document.getElementById('registration_refresh');
+    const submit = form.querySelector('[type="submit"]');
+    const send = resend.querySelector('[type="submit"]');
+    const modal = form.closest('#loginModal');
+    const feedback = $(modal || form.closest('[data-auth-surface]')).find('.auth-feedback');
+    const key = form.elements.operation_key;
+    let started = false;
+    let busy = false;
+    let lastMessage = '';
+    let lastError = false;
+
+    function show(message, error = false) {
+        lastMessage = message;
+        lastError = error;
+        if (modal && $(form).closest('.registerBox').css('display') === 'none') return;
+        feedback.removeClass('is-error is-success')
+            .toggleClass('is-visible', Boolean(message))
+            .addClass(error ? 'is-error' : 'is-success')
+            .text(message);
+    }
+
+    function lock(pending) {
+        busy = pending;
+        submit.disabled = pending || !key.value || !refresh.hidden || form.hidden;
+        send.disabled = pending || !resend.elements.csrf.value;
+    }
+
+    async function prepare() {
+        if (started) {
+            show(lastMessage, lastError);
+            return;
+        }
+        started = true;
+        lock(true);
+        try {
+            // Only the standalone template needs to obtain its tokens outside the cached page.
+            if (!form.dataset.operationCsrf) {
+                const tokens = await registrationRequest('/show_login_form?registration_tokens=1');
+                if (tokens?.status !== 'ready') throw new Error();
+                form.dataset.operationCsrf = tokens.operation_csrf;
+                form.elements.csrf.value = tokens.csrf;
+                resend.elements.csrf.value = tokens.resend_csrf;
+            }
+            const result = await registrationRequest('/registration_operation', {csrf: form.dataset.operationCsrf});
+            if (result?.status !== 'ready' || !/^[a-f0-9]{64}$/.test(result.operation_key)) throw new Error();
+            key.value = result.operation_key;
+        } catch {
+            refresh.hidden = false;
+            show(actions.dataset.unavailable, true);
+        } finally {
+            lock(false);
+        }
+    }
+
+    lock(false);
+    $(form).on('registration:open', prepare);
+    if (!modal) prepare();
+
+    $(form).on('submit', async function (event) {
+        event.preventDefault();
+        if (busy || submit.disabled) return;
+        const error = validateRegisterForm();
+        if (error) {
+            show(error, true);
+            return;
+        }
+        const email = form.elements.email.value.trim();
+        lock(true);
+        try {
+            const reply = await registrationRequest('/register', new FormData(form));
+            if (!reply?.status || !(reply.error || reply.message)) throw new Error();
+            if (reply.account === 'created') {
+                form.reset();
+                key.value = '';
+                form.hidden = true;
+                panel.hidden = reply.activation !== 'required';
+                panel.open = reply.next === 'resend_activation';
+                resend.elements.email.value = email;
+                $('#log_email').val(email);
+                if (reply.status === 'registered_active' && !reply.replayed && reply.session === 'established'
+                    && reply.next === 'continue' && /^\/(?![\/\\])/.test(reply.redirect)) {
+                    window.location.assign(reply.redirect);
+                    return;
+                }
+            } else if (reply.status === 'operation_invalid' || reply.status === 'registration_conflict') {
+                refresh.hidden = false;
+            }
+            show(reply.error || reply.message, Boolean(reply.error));
+        } catch {
+            show(actions.dataset.unknown, true);
+        } finally {
+            lock(false);
+        }
+    });
+
+    $(resend).on('submit', async function (event) {
+        event.preventDefault();
+        if (busy || send.disabled) return;
+        lock(true);
+        try {
+            const reply = await registrationRequest('/activation_resend', new FormData(resend));
+            if (reply?.status === 'operation_invalid') refresh.hidden = false;
+            if (reply?.status !== 'activation_requested' && !reply?.error) throw new Error();
+            show(reply.error || reply.message, Boolean(reply.error));
+        } catch {
+            show(actions.dataset.resendError, true);
+        } finally {
+            lock(false);
+        }
+    });
+}
+
 $(document).ready(function () {
+    const registration = document.getElementById('reg_form');
+    if (registration) bindRegistration(registration);
     let registrationFlag = false;
     // Не скрываем форму при клике вне формы
     $('#loginModal').modal({
@@ -225,28 +352,6 @@ $(document).ready(function () {
         });
     });
 
-    // Отправка регистрационной формы
-    $("#reg_form").submit(function () {
-        const validationError = validateRegisterForm();
-        if (validationError !== '') {
-            shakeOrFadeModal(validationError);
-            return false;
-        }
-        const formData = $(this).serialize();
-        performAjaxRequest('/register', formData, function (data) {
-            if (data.error !== "") {
-                shakeOrFadeModal(data['error']);
-            } else {
-                const successMessage = data.message !== "" ? data.message : AppCore.getLangVar('sys.verify_email');
-                shakeOrFadeModal(successMessage, true).then(function () {
-                    if (data.redirect) {
-                        window.location = data.redirect;
-                    }
-                });
-            }
-        });
-        return false;
-    });
 
     // Отправка формы восстановления пароля
     $("#recovery_form").submit(function () {
@@ -275,7 +380,8 @@ $(document).ready(function () {
     // autocomlete off!important
     function cleanForm() {
         if (!registrationFlag) {
-            $('#reg_email, #reg_password, #rec_email').val('');
+            // A delayed modal event must not erase a registration awaiting confirmation.
+            $('#rec_email').val('');
             $('.fa-star').removeClass('fa-star').addClass('fa-star-o');
             $('.badge').hide();
         }

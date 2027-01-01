@@ -1,4 +1,5 @@
 <?php
+// @ee-align 257 | @ee-flow 11>3>8 | @ee-intent exercise explicit consent on a synthetic registration
 
 use classes\plugins\SafeMySQL;
 use classes\system\Constants;
@@ -244,7 +245,10 @@ Cookies::clear('user_session');
 $publicEmail = 'public_reg_' . str_replace('.', '', uniqid('', true)) . '@example.test';
 $publicRegistration = ['result' => null, 'error' => null];
 try {
-    $publicRegistration['result'] = $adminUsers->registrationUsers($publicEmail, 'PublicPass!123');
+    $publicRegistration['result'] = $adminUsers->registrationUsers($publicEmail, 'PublicPass!123', [
+        'privacy_policy_accepted' => 1,
+        'personal_data_consent_accepted' => 1,
+    ]);
 } catch (\Throwable $e) {
     $publicRegistration['error'] = $e->getMessage();
 }

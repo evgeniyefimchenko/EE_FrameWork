@@ -4,7 +4,6 @@ namespace classes\system;
 
 use classes\plugins\SafeMySQL;
 use classes\helpers\ClassMessages;
-use classes\helpers\ClassMail;
 
 /**
  * Класс работы с пользователями
@@ -349,15 +348,18 @@ class Users {
      * @email - почта
      * @password - нешифрованный пароль
      * @return boolean
-     * ВАЖНО! Роль пользователя устанавливается по умолчанию в таблице БД
+     * @param array $consents Явный выбор пользователя по обязательным документам
      */
-    public function registrationUsers($email, $password) {
-        $this->lastAuthResult = (new AuthService())->registerLocalUser((string) $email, (string) $password);
+    public function registrationUsers($email, $password, array $consents = []) {
+        $this->lastAuthResult = (new AuthService())->registerLocalUser(
+            (string) $email, (string) $password, LegalConsentService::getSubmittedFlags($consents)
+        );
         $this->lastCreatedUserId = (int) ($this->lastAuthResult['user_id'] ?? 0);
         return in_array((string) ($this->lastAuthResult['status'] ?? ''), [
             'registered_pending_activation',
             'registered_activation_mail_failed',
             'registered_active',
+            'registered_session_failed',
         ], true);
     }
 
@@ -677,39 +679,11 @@ class Users {
         return $isSuccess;
     }
 
-    /**
-     * Отправляет ссылку для активации пользователя
-     * Генерирует короткий уникальный код активации, отправляет письмо и сохраняет данные в таблицу активации
-     * @param string $email Электронная почта пользователя
-     * @return bool Возвращает true в случае успеха, false при ошибке (с логированием)
-     * @throws \InvalidArgumentException Если email пустой или некорректный
-     * @throws \RuntimeException Если пользователь не найден или возникла ошибка при отправке/сохранении
-     */
+    /** Internal result only. Public callers must not disclose eligibility or mail status. */
     public function sendRegistrationCode(string $email): bool {
-        if (empty($email) || !filter_var($email, FILTER_VALIDATE_EMAIL)) {
-            return false;
-        }
-        AuthService::ensureInfrastructure();
-        $userId = $this->getUserIdByEmail($email);
-        if ($userId === 0) {
-            return false;
-        }
-
-        $challenge = AuthChallengeService::createChallenge(
-            (int) $userId,
-            'activation',
-            ['email' => $email],
-            (int) (defined('ENV_TIME_ACTIVATION') ? ENV_TIME_ACTIVATION : 86400)
-        );
-        $activationLink = ENV_URL_SITE . '/activation/' . $challenge['token'];
-        $isSuccess = ClassMail::sendMail(
-            $email,
-            '',
-            'activation_code',
-            ['activation_link' => '<a href="' . htmlspecialchars($activationLink, ENT_QUOTES) . '">Нажми меня</a>']
-        );
-        $this->lastAuthResult = ['status' => $isSuccess ? 'activation_requested' : 'activation_mail_failed', 'user_id' => (int) $userId];
-        return $isSuccess;
+        $sent = (new AuthService())->requestActivationResend($email);
+        $this->lastAuthResult = ['status' => $sent ? 'activation_requested' : 'activation_mail_failed'];
+        return $sent;
     }
 
     /**

@@ -3,7 +3,7 @@
 /**
  * System words
  */
-// @ee-align 257 | @ee-flow 11>3>8 | @ee-intent provide Russian labels for every analytics choice state
+// @ee-align 257 | @ee-flow 11>3>8 | @ee-intent distinguish registration, activation and session outcomes in Russian
 $lang = [
     'sys.analytics_choice_title' => 'Яндекс Метрика',
     'sys.analytics_choice_description' => 'С вашего разрешения Яндекс Метрика будет собирать статистику посещений сайта. Вы можете изменить выбор здесь в любое время.',
@@ -106,6 +106,22 @@ $lang['sys.log_in'] = 'Войти';
 $lang['sys.log_out'] = 'Выйти';
 $lang['sys.sign_up'] = 'Зарегистрироваться';
 $lang['sys.sign_up_text'] = 'Регистрация';
+$lang['sys.registration_pending'] = 'Аккаунт создан. Для активации откройте ссылку из письма. Если письма нет, запросите новое.';
+$lang['sys.registration_mail_failed'] = 'Аккаунт создан. Отправить письмо не удалось. Запросите новое письмо активации.';
+$lang['sys.registration_login'] = 'Аккаунт уже создан. Войдите с почтой и паролем.';
+$lang['sys.registration_session_failed'] = 'Аккаунт создан. Автоматический вход не удался. Войдите с почтой и паролем.';
+$lang['sys.activation_login_required'] = 'Аккаунт активирован. Для входа укажите почту и пароль.';
+$lang['sys.registration_email_taken'] = 'Эта почта уже зарегистрирована. Войдите или восстановите пароль.';
+$lang['sys.registration_unknown'] = 'Результат регистрации неизвестен. Проверьте почту или попробуйте войти. Автоматического повтора не будет.';
+$lang['sys.registration_conflict'] = 'С этой формой уже отправлены другие данные. Проверьте почту или войдите в аккаунт.';
+$lang['sys.registration_failed'] = 'Создать аккаунт не удалось. Проверьте данные и повторите попытку.';
+$lang['sys.registration_unavailable'] = 'Не удалось подготовить регистрацию. Откройте форму заново.';
+$lang['sys.registration_expired'] = 'Форма недействительна или устарела. Откройте её заново.';
+$lang['sys.registration_refresh'] = 'Открыть новую форму регистрации';
+$lang['sys.activation_resend_title'] = 'Не пришло письмо активации?';
+$lang['sys.activation_resend_button'] = 'Запросить новое письмо';
+$lang['sys.activation_resend_requested'] = 'Если этот адрес ожидает активации, проверьте почту и папку со спамом. Используйте ссылку из последнего письма.';
+$lang['sys.activation_resend_error'] = 'Запрос не удалось подтвердить. Проверьте почту, прежде чем запросить письмо ещё раз.';
 $lang['sys.welcome'] = 'Добро пожаловать';
 $lang['sys.verify_email'] = 'Мы выслали к вам на почту письмо с проверочным кодом.';
 $lang['sys.new_password_in_email'] = 'Мы выслали к вам на почту письмо с новым паролем доступа.';
@@ -140,7 +156,7 @@ $lang['sys.the_mail_is_already_busy'] = 'Почта уже занята.';
 $lang['sys.password_mismatch'] = 'Пароли не совпадают.';
 $lang['sys.email_sending_error'] = 'Ошибка отправления письма.';
 $lang['sys.successfully_activated'] = 'Вы успешно активировали свой аккаунт. И будете перенаправлены.';
-$lang['sys.activation_error'] = 'Произошла ошибка активации, код был просрочен или не существует. Данные очищены, пройдите регистрацию вновь.';
+$lang['sys.activation_error'] = 'Ссылка активации недействительна или устарела. Для активации запросите новое письмо в форме регистрации.';
 $lang['sys.account_is_already_active'] = 'Ваш аккаунт уже активен.';
 $lang['sys.you_were_blocked'] = 'Сожалеем, но Вас заблокировали, обратитесь к администратору сайта.';
 $lang['sys.account_deleted'] = 'Аккаунт удалён. Обратитесь к администратору сайта.';

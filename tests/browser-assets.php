@@ -14,6 +14,7 @@ if (!$write && $argc !== 1) {
 
 $root = dirname(__DIR__);
 $scripts = [
+    'app/index/js/login-register.js' => 1,
     'app/admin/js/edit_user.js' => 2,
     'app/admin/js/filters_panel.js' => 1,
     'assets/js/plugins/ee_show_table.js' => 1,
@@ -33,7 +34,8 @@ foreach ($scripts as $path => $headerLine) {
     if (trim($public) === '' || str_contains($public, '@ee-')) {
         throw new RuntimeException("Empty or annotated browser script: $path.");
     }
-    if ($write && file_put_contents($file, $public, LOCK_EX) !== strlen($public)) {
+    if ($write && (!is_file($file) || file_get_contents($file) !== $public)
+        && file_put_contents($file, $public, LOCK_EX) !== strlen($public)) {
         throw new RuntimeException("Cannot build $path.");
     }
     if (!is_file($file) || file_get_contents($file) !== $public) {

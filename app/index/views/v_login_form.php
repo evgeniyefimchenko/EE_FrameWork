@@ -1,5 +1,5 @@
 <?php if (!defined('ENV_SITE')) exit(header('Location: /', true, 301)); ?>
-<?php // @ee-align 257 | @ee-flow 11>3>8 | @ee-intent present available sign-in actions ?>
+<?php // @ee-align 257 | @ee-flow 11>3>8 | @ee-intent keep operation issuance separate from sign-in ?>
 <!-- Всплывающая форма авторизации и регистрации -->
 <div class="container">
     <div class="modal fade login" id="loginModal">    
@@ -37,7 +37,10 @@
                     <div class="box-login">
                         <div class="content registerBox" style="display:none;">
                             <div class="form">
-                                <form id="reg_form" method="post" accept-charset="UTF-8" novalidate>
+                                <form id="reg_form" action="/register" method="post" accept-charset="UTF-8" novalidate
+                                      data-operation-csrf="<?= htmlspecialchars($registrationTokens['operation_csrf'] ?? '', ENT_QUOTES) ?>">
+                                    <input type="hidden" name="csrf" value="<?= htmlspecialchars($registrationTokens['csrf'] ?? '', ENT_QUOTES) ?>">
+                                    <input type="hidden" name="operation_key" value="">
                                     <div class="form-group">
                                         <label class="form-label" for="reg_email"><?= htmlspecialchars((string) $lang['sys.email']) ?></label>
                                         <input id="reg_email" class="form-control" autocomplete="email" type="email" placeholder="<?= $lang['sys.email'] ?>" name="email" required="true" value="">
@@ -64,8 +67,9 @@
                                             <a href="/consent_personal_data" target="_blank" rel="noopener"><?= htmlspecialchars((string) ($lang['sys.open_document'] ?? 'Открыть документ')) ?></a>
                                         </label>
                                     </div>
-                                    <input class="btn btn-default btn-register" type="submit" value="<?= $lang['sys.sign_up'] ?>" name="commit">
+                                    <input class="btn btn-default btn-register" type="submit" value="<?= $lang['sys.sign_up'] ?>" name="commit" disabled>
                                 </form>
+                                <?php require __DIR__ . '/v_registration_actions.php'; ?>
                                 <?php require __DIR__ . '/v_auth_provider_links.php'; ?>
                             </div>
                         </div>

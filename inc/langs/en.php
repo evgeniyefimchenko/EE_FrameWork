@@ -5,7 +5,7 @@
  * Содержит языковые строки для английской локализации интерфейса EE_FrameWork.
  * /inc/langs/EN.php
  */
-// @ee-align 257 | @ee-flow 11>3>8 | @ee-intent provide English labels for every analytics choice state
+// @ee-align 257 | @ee-flow 11>3>8 | @ee-intent distinguish registration, activation and session outcomes in English
 $lang = [
     'sys.analytics_choice_title' => 'Yandex Metrica',
     'sys.analytics_choice_description' => 'With your permission, Yandex Metrica will collect site visit statistics. You can change your choice here at any time.',
@@ -108,6 +108,22 @@ $lang['sys.log_in'] = 'Log In';
 $lang['sys.log_out'] = 'Logout';
 $lang['sys.sign_up'] = 'Sign Up';
 $lang['sys.sign_up_text'] = 'Registration';
+$lang['sys.registration_pending'] = 'Account created. Open the activation link in your email. If you have not received it, request another email.';
+$lang['sys.registration_mail_failed'] = 'Account created. We could not send the activation email. Request another email.';
+$lang['sys.registration_login'] = 'Your account already exists. Sign in with your email and password.';
+$lang['sys.registration_session_failed'] = 'Account created. Automatic sign-in failed. Sign in with your email and password.';
+$lang['sys.activation_login_required'] = 'Account activated. Sign in with your email and password.';
+$lang['sys.registration_email_taken'] = 'This email is already registered. Sign in or reset your password.';
+$lang['sys.registration_unknown'] = 'We could not confirm the registration result. Check your email or try signing in. We will not retry automatically.';
+$lang['sys.registration_conflict'] = 'This form was already submitted with different details. Check your email or sign in.';
+$lang['sys.registration_failed'] = 'We could not create the account. Check your details and try again.';
+$lang['sys.registration_unavailable'] = 'We could not prepare the registration form. Open a new form.';
+$lang['sys.registration_expired'] = 'This form is invalid or expired. Open a new form.';
+$lang['sys.registration_refresh'] = 'Open a new registration form';
+$lang['sys.activation_resend_title'] = 'Missing your activation email?';
+$lang['sys.activation_resend_button'] = 'Request another email';
+$lang['sys.activation_resend_requested'] = 'If this address is awaiting activation, check your inbox and spam folder. Use the link in the latest email.';
+$lang['sys.activation_resend_error'] = 'We could not confirm the request. Check your email before requesting another one.';
 $lang['sys.welcome'] = 'Welcome';
 $lang['sys.verify_email'] = 'We have sent a letter with a verification code to your email';
 $lang['sys.new_password_in_email'] = 'We have sent you an email with a new password.';
@@ -142,7 +158,7 @@ $lang['sys.the_mail_is_already_busy'] = 'The email is already taken';
 $lang['sys.password_mismatch'] = 'Password mismatch';
 $lang['sys.email_sending_error'] = 'Email sending error';
 $lang['sys.successfully_activated'] = 'You have successfully activated your account and will be redirected.';
-$lang['sys.activation_error'] = 'An activation error has occurred, the code has expired or does not exist. The data is cleared, please register again.';
+$lang['sys.activation_error'] = 'The activation link is invalid or expired. Request a new email from the registration form.';
 $lang['sys.account_is_already_active'] = 'Your account is already activated.';
 $lang['sys.you_were_blocked'] = 'We are sorry, but you were blocked, contact the site administrator.';
 $lang['sys.account_deleted'] = 'This account has been deleted. Please contact the site administrator.';

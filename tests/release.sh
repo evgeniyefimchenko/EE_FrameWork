@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# @ee-align 257 | @ee-flow 11>3>8 | @ee-intent exercise installation and browser boundaries before release
+# @ee-align 257 | @ee-flow 11>3>8 | @ee-intent exercise registration, installation and browser boundaries before release
 # Run only on separate disposable installations of this release.
 set -Eeuo pipefail
 umask 077
@@ -44,6 +44,7 @@ php -r '$c=require $argv[1]; exit($c["ENV_GUARD_RATE_LIMIT_WRITE_COUNT"]===100 &
 port=$(php -r '$s=stream_socket_server("tcp://127.0.0.1:0"); echo parse_url("tcp://".stream_socket_get_name($s,false), PHP_URL_PORT);')
 url="http://127.0.0.1:$port"
 mkdir -p "$work/sessions"
+php -d "session.save_path=$work/sessions" "$src/tests/registration.php" "--test-root=$src"
 cat >"$work/router.php" <<'PHP'
 <?php
 $path = (string) parse_url($_SERVER['REQUEST_URI'], PHP_URL_PATH);

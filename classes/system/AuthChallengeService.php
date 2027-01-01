@@ -1,4 +1,5 @@
 <?php
+// @ee-align 257 | @ee-flow 11>3>8 | @ee-intent keep operation receipts out of authentication token handling
 
 namespace classes\system;
 
@@ -10,7 +11,7 @@ class AuthChallengeService {
         AuthService::ensureInfrastructure();
 
         $purpose = self::normalizePurpose($purpose);
-        if ($purpose === '') {
+        if ($purpose === '' || $purpose === RegistrationOperation::PURPOSE) {
             throw new \InvalidArgumentException('Challenge purpose is required');
         }
 
@@ -18,6 +19,25 @@ class AuthChallengeService {
             self::invalidateUserChallenges($userId, [$purpose]);
         }
 
+        return self::insertChallenge($userId, $purpose, $payload, $ttlSeconds);
+    }
+
+    /** Caller owns a new or locked pending user. Rotate earlier links only after transport acceptance. */
+    public static function issueActivation(int $userId, string $email): array {
+        return self::insertChallenge($userId, 'activation', ['email' => $email], (int) ENV_TIME_ACTIVATION);
+    }
+
+    public static function finishActivationResend(int $userId, int $challengeId, bool $accepted): void {
+        // Never retire a newer attempt if the first mail transport was slow.
+        $comparison = $accepted ? '<' : '=';
+        SafeMySQL::gi()->query(
+            "UPDATE ?n SET consumed_at = NOW() WHERE user_id = ?i AND purpose = ?s
+             AND challenge_id $comparison ?i AND consumed_at IS NULL",
+            Constants::USERS_AUTH_CHALLENGES_TABLE, $userId, 'activation', $challengeId
+        );
+    }
+
+    private static function insertChallenge(?int $userId, string $purpose, array $payload, ?int $ttlSeconds): array {
         $token = bin2hex(random_bytes(32));
         $tokenHash = hash('sha256', $token);
         $ttlSeconds = $ttlSeconds ?? self::getDefaultTtl($purpose);
@@ -48,7 +68,7 @@ class AuthChallengeService {
 
         $purpose = self::normalizePurpose($purpose);
         $token = trim($token);
-        if ($purpose === '' || $token === '') {
+        if ($purpose === '' || $purpose === RegistrationOperation::PURPOSE || $token === '') {
             return null;
         }
 
@@ -103,7 +123,8 @@ class AuthChallengeService {
         }
 
         if ($purposes) {
-            $purposes = array_values(array_filter(array_map([self::class, 'normalizePurpose'], $purposes)));
+            $purposes = array_values(array_diff(array_map([self::class, 'normalizePurpose'], $purposes),
+                ['', RegistrationOperation::PURPOSE]));
             if (!$purposes) {
                 return;
             }
@@ -117,8 +138,8 @@ class AuthChallengeService {
 
         $sql = 'UPDATE ?n SET consumed_at = NOW()
             WHERE user_id = ?i
-              AND consumed_at IS NULL';
-        SafeMySQL::gi()->query($sql, Constants::USERS_AUTH_CHALLENGES_TABLE, $userId);
+              AND consumed_at IS NULL AND purpose <> ?s';
+        SafeMySQL::gi()->query($sql, Constants::USERS_AUTH_CHALLENGES_TABLE, $userId, RegistrationOperation::PURPOSE);
     }
 
     public static function getDefaultTtl(string $purpose): int {

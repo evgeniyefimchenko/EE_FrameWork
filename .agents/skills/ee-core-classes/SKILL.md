@@ -5,12 +5,13 @@ description: Выбор и вызов штатных PHP-классов EE_Frame
 
 # Выбор классов EE_FrameWork
 
-<!-- @ee-align 257 | @ee-flow 11>3>8 | @ee-intent map opt-in analytics to the existing settings interface -->
+<!-- @ee-align 257 | @ee-flow 11>3>8 | @ee-intent map registration and analytics to their supported service contracts -->
 
 Выбери строку по задаче, открой исходник и найди вызов этого метода в `app/` или `classes/`. Для PHP-классов ниже используется пространство имён `classes\system`.
 
 | Задача | Как вызвать штатный механизм |
 |---|---|
+| Зарегистрировать пользователя | Для формы выпусти ключ через `$auth->issueRegistrationOperation($channel, $context)` у экземпляра `AuthService`. Вызови `$auth->registerLocalUser($email, $password, $flags, $key, $channel, $context)` вне чужой транзакции. Проверь `account`, `session` и `replayed` до дальнейших действий. Для повторной отправки используй `$auth->requestActivationResend($email)` с нейтральным публичным ответом. [Контракт 0.2](../../../custom/docs/06_Auth.md), [проверка](../../../tests/registration.php) |
 | Получить модель | В контроллере после проверки доступа вызови `$this->loadModel('m_pages')`, затем обратись к `$this->models['m_pages']`. В сервисе вызови `SysClass::getModelObject('admin', 'm_pages')` и проверь результат на `=== false` перед использованием. [ControllerBase](../../../classes/system/ControllerBase.php), [SysClass](../../../classes/system/sysclass.php) |
 | Сохранить форму авторизованного пользователя | Проверь доступ через `$this->requireAccess($roles)`. В шаблоне POST-формы передай `CsrfService::tokenForUrl($actionUrl)` скрытым полем `csrf` для точного URL отправки. В обработчике записи проверь метод POST, затем `$this->requireCsrfRequest()`. При отказе заверши обработчик до изменения данных. [ControllerBase](../../../classes/system/ControllerBase.php), [пример скрытого поля](../../../app/admin/views/v_edit_category.php) |
 | Получить схему или значения свойств | Для схемы создай экземпляр `ContentApiService`. Метод `getEntitySchema('page', $categoryId, 'RU')` принимает ID категории страницы. Для `'category'` передай ID типа категории. Для чтения значения по проектному ключу используй `ContentBindingService::read($key, $languageCode)`. [Сервис схемы](../../../classes/system/ContentApiService.php), [сервис привязок](../../../classes/system/ContentBindingService.php) |

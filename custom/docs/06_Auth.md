@@ -1,6 +1,6 @@
 # Аутентификация и права доступа
 
-<!-- @ee-align 257 | @ee-flow 11>3>8 | @ee-intent document external authentication and account ownership -->
+<!-- @ee-align 257 | @ee-flow 11>3>8 | @ee-intent document registration receipts and account ownership -->
 
 В EE_FrameWork аутентификация построена вокруг `Users` и нового auth-слоя, который разделяет:
 
@@ -218,6 +218,89 @@ Security-критичный источник истины для этого ре
 Он не считается обязательным registration-gate документом по умолчанию. Проект должен запрашивать его в том сценарии, где пользователь разрешает публично показывать контактные данные, изображения или другие материалы.
 
 При отсутствии обязательных согласий `ControllerBase` направляет авторизованного пользователя на `/required_consents`. Для AJAX-запроса с того же сайта он возвращает HTTP 428 и адрес формы в JSON. Документы и выход из аккаунта остаются доступными.
+
+## Локальная регистрация. Контракт 0.2
+
+Сначала проверьте `account`. При `created` запись уже зафиксирована. Сбой письма или сессии меняет дальнейшее действие. Повторный вызов для создания аккаунта не нужен.
+
+### Подключение собственной формы
+
+Сигнатуры экземпляра `classes\system\AuthService` для адаптера версии 0.2
+
+```text
+public function issueRegistrationOperation(string $channel, string $context): string
+public function registerLocalUser(string $email, string $password, array $profile = [],
+    ?string $operationKey = null, string $channel = 'local', string $context = ''): array
+public function requestActivationResend(string $email): bool
+public function activateByToken(string $token): array
+```
+
+Контроллер отвечает за POST, проверку CSRF для точного URL, допустимые поля, подтверждение пароля и политику канала. Стандартная форма получает три разных токена через `CsrfService::tokenForUrl()`. Для статической формы есть AJAX GET `/show_login_form?registration_tokens=1` с полями `operation_csrf`, `csrf`, `resend_csrf`. Ответы нельзя кешировать. Для AJAX нужны заголовок `X-Requested-With: XMLHttpRequest` и Referer этого же сайта.
+
+1. При открытии формы выполните POST `/registration_operation` с полем `csrf`, содержащим значение `operation_csrf`. Сохраните `operation_key` в этой форме. Ключ состоит из 64 шестнадцатеричных символов и действует 1800 секунд с момента выдачи.
+2. Передайте ключ в POST `/register` вместе с `csrf`, `email`, `password`, `password_confirmation` и двумя независимыми флагами согласия со значением `1`. Валидация до записи не расходует ключ. После исправления полей используйте тот же ключ до истечения срока. После `operation_invalid` заново откройте форму. При `registration_conflict` сначала проверьте результат прежней операции.
+3. Для повторного письма выполните POST `/activation_resend` с `email` и токеном `resend_csrf` в поле `csrf`. Успешный приём запроса всегда даёт `activation_requested`. Ответ одинаков для отсутствующего, активного, удалённого, заблокированного и ожидающего подтверждения аккаунта.
+
+Пример двух обработчиков для собственного канала после проверки метода и CSRF. Используйте фиксированное имя канала. Контекст создаёт сервер, клиент передаёт только ключ операции. Контроллер заранее проверяет `$email`, `$password` и подтверждение пароля. Получите `$flags` через `LegalConsentService::getSubmittedFlags()` и проверьте оба согласия через `getMissingRequiredKeys()`. В HTTP-ответ включайте только разрешённые поля.
+
+```php
+use classes\system\AuthService;
+use classes\system\Session;
+
+// Выдача при открытии формы.
+$auth = new AuthService();
+$context = Session::get('signup_context');
+if (!is_string($context) || $context === '') {
+    $context = bin2hex(random_bytes(32));
+    if (!Session::set('signup_context', $context)) {
+        throw new RuntimeException('Session unavailable');
+    }
+}
+$key = $auth->issueRegistrationOperation('signup', $context);
+// Вернуть operation_key. Для отдельной вкладки выдать отдельный ключ.
+
+// Обработка следующего POST в той же сессии.
+$context = (string) Session::get('signup_context');
+$key = is_string($_POST['operation_key'] ?? null) ? $_POST['operation_key'] : '';
+$result = (new AuthService())->registerLocalUser(
+    $email, $password, $flags, $key, 'signup', $context
+);
+if ($result['account'] === 'created' && !$result['replayed'] && isset($result['user_id'])) {
+    // Здесь разрешена первичная запись проверенных данных для нового владельца.
+    // Результат этой записи храните отдельно от результата регистрации.
+    $ownerId = (int) $result['user_id'];
+}
+```
+
+### Результат сервиса
+
+| Поле | Возможные значения |
+|---|---|
+| `account` | `created`, `not_created`, `unknown` |
+| `activation` | `required`, `not_required`, `unknown` |
+| `mail` | `not_required`, `accepted`, `failed`, `unknown` |
+| `session` | `established`, `not_started`, `failed`, `unknown` |
+| `replayed` | `true`, `false` |
+| `next` | `continue`, `login`, `check_email`, `resend_activation`, `recover`, `correct_input` |
+
+Поле `status` сохраняет `registered_active`, `registered_pending_activation`, `registered_activation_mail_failed`, `email_taken`, `invalid_email` и `consent_required`. Дополнительные состояния включают `invalid_password`, `registered_session_failed`, `operation_invalid`, `registration_conflict`, `registration_failed` и `registration_unknown`. Старые JSON-поля `error`, `message`, `status`, `redirect` сохранены. Выбирайте маршрут по серверному списку. Переход в личный кабинет допустим только после подтверждения сессии. При `registered_session_failed` предложите обычный вход.
+
+При потере ответа или `registration_unknown` сохраните допустимый черновик до подтверждённой записи или истечения его срока. Очистите пароль. Не повторяйте POST автоматически. После явного решения пользователя запрос с тем же ключом и данными в исходном контексте вернёт квитанцию, если COMMIT состоялся. После rollback допустима новая попытка записи. Если сессия или срок ключа утрачены, предложите вход или подтверждение адреса. Для последующего сохранения данных проверяйте владельца по действующей авторизации.
+
+Квитанция подтверждает только факт создания. Текущие права проверяйте отдельно. При повторе `session=not_started`, `user_id` отсутствует. Новый вход и отправка не выполняются. В сравнении участвуют email, имя, телефон, комментарий, подписка и оба согласия. Пароль, токен активации и прикладные данные в квитанцию не входят. Смена пароля при повторе не изменяет ранее сохранённый пароль. Запрещено выдавать идентификатор или права по email и ключу.
+
+### Доставка и совместимость
+
+Метод `$auth->requestActivationResend($email)` возвращает внутренний результат транспорта. Не показывайте его в HTTP. Допустима одна попытка за 60 секунд на ожидающий активации неудалённый аккаунт. Успешная повторная отправка гасит предыдущие ссылки. При отказе транспорта прежняя действующая ссылка сохраняется. Повторная отправка не продлевает срок ключа регистрации. Восстановление пароля доступно активному пользователю.
+
+`accepted` означает приём транспортом. Между COMMIT и записью результата отправки возможен `unknown`. Автоматической очереди нет. `established` означает успешное завершение штатного вызова установки сессии на сервере. При потере ответа браузер может не получить cookie. Проверяйте доступ при следующем запросе.
+
+- Используйте `classes/system/AuthService.php`, `AuthChallengeService.php` и `RegistrationOperation.php` совместно с `ContentWriteTransaction.php` и `OperationResult.php`. Для старого ядра проверьте наличие `run()`, `success()`, `failure()`, `isSuccess()`, `isFailure()`, `getCode()`, `getData()` и `getId()` в соответствующих классах.
+- Нужны `SafeMySQL::gi()`, `Constants`, `SysClass`, `LegalConsentService`, `AuthSessionService`, `ClassMail` и `ClassMessages`. Для веб-адаптера также нужны `Session`, `CsrfService`, локализация, контроллер и согласованные версии шаблонов и JS. Сверяйте загрузку классов и локальные переопределения при переносе.
+- Проверьте InnoDB, `uq_users_email`, уникальный `token_hash`, `payload_json`, поддержку `@@session.in_transaction` и `JSON_VALUE` на целевом сервере. Запускайте регистрацию с autocommit вне чужой транзакции. Проверяемая среда использует MariaDB 11.8. Новых таблиц и миграций нет.
+- Серверный вызов `registerLocalUser($email, $password, $profile)` сохранён для совместимости. Без ключа распознать повтор нельзя. `Users::registrationUsers($email, $password, $consents)` принимает явно собранные согласия. Роль саморегистрации всегда `Constants::USER`. Установка, административное создание и OAuth сохраняют собственные правила.
+- Сверьте `request_order=GP` с `php.ini-production`. При включении cookie в `$_REQUEST` служебное значение cookie может попасть под фильтр BotGuard при открытии личного кабинета.
+- Для отката верните прежние согласованные версии PHP, шаблонов, языков и JS. Завершите открытые формы. Аккаунты, настройки и учётные данные сохраняются. Старое ядро не обрабатывает квитанции `registration_operation`.
 
 ## Внешние способы входа
 

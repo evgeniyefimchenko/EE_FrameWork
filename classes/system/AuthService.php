@@ -168,46 +168,204 @@ class AuthService {
         return ['status' => 'email_taken', 'user_id' => $userId];
     }
 
-    public function registerLocalUser(string $email, string $password, array $profile = []): array {
+    /** Issue once per form. The context is a server-side nonce, never a request parameter. */
+    public function issueRegistrationOperation(string $channel, string $context): string {
+        if (!self::canOwnRegistrationTransaction()) {
+            throw new \LogicException('Registration requires an independent transaction');
+        }
         self::ensureInfrastructure();
+        return RegistrationOperation::issue($channel, $context);
+    }
 
+    private static function canOwnRegistrationTransaction(): bool {
+        return (bool) SafeMySQL::gi()->getOne('SELECT @@session.autocommit = 1 AND @@session.in_transaction = 0');
+    }
+
+    private static function registrationFailure(string $status): array {
+        $unknown = $status === 'registration_unknown';
+        return [
+            'status' => $status, 'account' => $unknown ? 'unknown' : 'not_created',
+            'activation' => 'unknown', 'mail' => $unknown ? 'unknown' : 'not_required',
+            'session' => $unknown ? 'unknown' : 'not_started', 'replayed' => false,
+            'next' => $unknown ? 'recover' : ($status === 'email_taken' ? 'login' : 'correct_input'),
+        ];
+    }
+
+    private static function registrationSuccess(bool $pending, string $mail, string $session, bool $replayed): array {
+        if ($pending) {
+            $status = $mail === 'failed' ? 'registered_activation_mail_failed' : 'registered_pending_activation';
+            $next = $mail === 'accepted' ? 'check_email' : 'resend_activation';
+        } else {
+            $status = $session === 'failed' ? 'registered_session_failed' : 'registered_active';
+            $next = $session === 'established' ? 'continue' : 'login';
+        }
+        return [
+            'status' => $status, 'account' => 'created', 'activation' => $pending ? 'required' : 'not_required',
+            'mail' => $mail, 'session' => $session, 'replayed' => $replayed, 'next' => $next,
+        ];
+    }
+
+    public function registerLocalUser(
+        string $email, #[\SensitiveParameter] string $password, array $profile = [],
+        #[\SensitiveParameter] ?string $operationKey = null, string $channel = 'local',
+        #[\SensitiveParameter] string $context = ''
+    ): array {
         $email = trim($email);
-        if ($email === '') {
-            return ['status' => 'invalid_email'];
+        if (!SysClass::validEmail($email) || mb_strlen($email) > 255 || preg_match('/[\x00-\x20\x7f]/', $email)) {
+            return self::registrationFailure('invalid_email');
+        }
+        if (mb_strlen($password) < 5 || str_contains($password, "\0")) {
+            return self::registrationFailure('invalid_password');
         }
         if (LegalConsentService::getMissingRequiredKeys($profile) !== []) {
-            return ['status' => 'consent_required'];
+            return self::registrationFailure('consent_required');
         }
-        if ($this->getUserByEmail($email, true)) {
-            return ['status' => 'email_taken'];
+        // Only the original three-argument server API may omit the operation.
+        if ($operationKey === null && ($channel !== 'local' || $context !== '')) {
+            return self::registrationFailure('operation_invalid');
         }
-
-        $userId = $this->createUserRecord([
+        $input = [
             'name' => trim((string) ($profile['name'] ?? $email)),
             'email' => $email,
             'comment' => trim((string) ($profile['comment'] ?? '')),
             'phone' => trim((string) ($profile['phone'] ?? '')),
-            'subscribed' => isset($profile['subscribed']) ? (int) (bool) $profile['subscribed'] : 0,
-            'user_role' => isset($profile['user_role']) ? (int) $profile['user_role'] : Constants::USER,
-            'active' => defined('ENV_CONFIRM_EMAIL') && (int) ENV_CONFIRM_EMAIL === 1 ? 1 : 2,
-            'privacy_policy_accepted' => !empty($profile['privacy_policy_accepted']) ? 1 : 0,
-            'personal_data_consent_accepted' => !empty($profile['personal_data_consent_accepted']) ? 1 : 0,
-        ], $password);
-
-        $this->createOrUpdatePasswordCredential($userId, password_hash($password, PASSWORD_DEFAULT), false);
-        $this->sendProfileMessage($userId);
-
-        if (defined('ENV_CONFIRM_EMAIL') && (int) ENV_CONFIRM_EMAIL === 1) {
-            $challenge = AuthChallengeService::createChallenge($userId, 'activation', ['email' => $email], (int) ENV_TIME_ACTIVATION);
-            $mailSent = $this->sendChallengeEmail($userId, 'activation', $challenge['token']);
-            return [
-                'status' => $mailSent ? 'registered_pending_activation' : 'registered_activation_mail_failed',
-                'user_id' => $userId,
-            ];
+            'subscribed' => (int) !empty($profile['subscribed']),
+            'privacy_policy_accepted' => (int) !empty($profile['privacy_policy_accepted']),
+            'personal_data_consent_accepted' => (int) !empty($profile['personal_data_consent_accepted']),
+        ];
+        try {
+            if (!self::canOwnRegistrationTransaction()) {
+                return self::registrationFailure('registration_failed');
+            }
+            self::ensureInfrastructure();
+            $operationId = $operationKey === null ? 0 : RegistrationOperation::locate($operationKey);
+            $fingerprint = hash('sha256', json_encode($input, JSON_THROW_ON_ERROR));
+            $pending = defined('ENV_CONFIRM_EMAIL') && (int) ENV_CONFIRM_EMAIL === 1;
+        } catch (\Throwable) {
+            return self::registrationFailure('registration_failed');
+        }
+        try {
+            $result = ContentWriteTransaction::run(function () use (
+                $operationId, $operationKey, $channel, $context, $input, $password, $fingerprint, $pending
+            ): OperationResult {
+                $receipt = null;
+                if ($operationKey !== null) {
+                    $receipt = RegistrationOperation::lock($operationId, $operationKey, $channel, $context);
+                    if (!$receipt) {
+                        return OperationResult::failure('', 'operation_invalid');
+                    }
+                    if ($receipt->completed) {
+                        return $receipt->matches($fingerprint)
+                            ? OperationResult::success(self::registrationSuccess(
+                                $receipt->requiresActivation(), $receipt->mail(), 'not_started', true
+                            ), '', 'replay')
+                            : OperationResult::failure('', 'registration_conflict');
+                    }
+                }
+                $hash = password_hash($password, PASSWORD_DEFAULT);
+                try {
+                    $userId = $this->createUserRecord($input + [
+                        'user_role' => Constants::USER,
+                        'active' => $pending ? 1 : 2,
+                    ], $hash);
+                } catch (\mysqli_sql_exception $error) {
+                    // Only the users.email constraint authorizes this public response.
+                    if ($error->getCode() === 1062
+                        && preg_match('~[\'\x60](?:[^\'\x60]+\.)?uq_users_email[\'\x60]$~D', $error->getMessage())) {
+                        return OperationResult::failure('', 'email_taken');
+                    }
+                    throw $error;
+                }
+                $this->createOrUpdatePasswordCredential($userId, $hash, false);
+                $challenge = $pending ? AuthChallengeService::issueActivation($userId, $input['email']) : null;
+                $receipt?->complete($userId, $fingerprint, $pending);
+                return OperationResult::success(compact('userId', 'challenge'));
+            });
+        } catch (\Throwable) {
+            // A disconnected COMMIT cannot be reported as a definite rollback.
+            return self::registrationFailure('registration_unknown');
+        }
+        if ($result->isFailure()) {
+            return self::registrationFailure(match ($result->getCode()) {
+                'email_taken', 'operation_invalid', 'registration_conflict' => $result->getCode(),
+                default => 'registration_failed',
+            });
+        }
+        if ($result->getCode() === 'replay') {
+            return $result->getData();
         }
 
+        ['userId' => $userId, 'challenge' => $challenge] = $result->getData();
+        $mail = 'not_required';
+        $session = 'not_started';
+        if ($pending) {
+            $mail = $this->deliverActivation($userId, $challenge, false, $operationKey !== null) ? 'accepted' : 'failed';
+        } else {
+            try {
+                $this->startRegistrationSession($userId);
+                $session = 'established';
+            } catch (\Throwable) {
+                $session = 'failed';
+            }
+        }
+        try {
+            $this->sendProfileMessage($userId);
+        } catch (\Throwable) {
+            // Optional welcome message cannot change the confirmed account result.
+        }
+        return self::registrationSuccess($pending, $mail, $session, false) + ['user_id' => $userId];
+    }
+
+    protected function startRegistrationSession(int $userId): void {
         AuthSessionService::establishSession($userId);
-        return ['status' => 'registered_active', 'user_id' => $userId];
+    }
+
+    private function deliverActivation(int $userId, array $challenge, bool $resend, bool $record): bool {
+        try {
+            $accepted = $this->sendChallengeEmail($userId, 'activation', $challenge['token']);
+        } catch (\Throwable) {
+            $accepted = false;
+        }
+        try {
+            if ($resend) {
+                AuthChallengeService::finishActivationResend($userId, $challenge['challenge_id'], $accepted);
+            }
+            if ($record) {
+                RegistrationOperation::recordMail($userId, $challenge['challenge_id'], $accepted ? 'accepted' : 'failed');
+            }
+        } catch (\Throwable) {
+            // The account is committed. A failed receipt update never triggers another send.
+        }
+        return $accepted;
+    }
+
+    /** Internal transport result only. HTTP always acknowledges a well-formed request identically. */
+    public function requestActivationResend(string $email): bool {
+        $email = trim($email);
+        try {
+            if (!SysClass::validEmail($email) || !self::canOwnRegistrationTransaction()) {
+                return false;
+            }
+            self::ensureInfrastructure();
+            $result = ContentWriteTransaction::run(static function () use ($email): OperationResult {
+                $db = SafeMySQL::gi();
+                $user = $db->getRow('SELECT user_id, email FROM ?n WHERE email = ?s AND active = 1 AND deleted = 0 FOR UPDATE',
+                    Constants::USERS_TABLE, $email);
+                if (!$user || $db->getOne(
+                    'SELECT 1 FROM ?n WHERE user_id = ?i AND purpose = ?s AND created_at > NOW() - INTERVAL 60 SECOND LIMIT 1',
+                    Constants::USERS_AUTH_CHALLENGES_TABLE, $user['user_id'], 'activation'
+                )) {
+                    return OperationResult::failure('', 'unavailable');
+                }
+                $userId = (int) $user['user_id'];
+                $challenge = AuthChallengeService::issueActivation($userId, $user['email']);
+                return OperationResult::success(['user_id' => $userId, 'challenge' => $challenge]);
+            });
+            return $result->isSuccess()
+                && $this->deliverActivation($result->getId(), $result->getData()['challenge'], true, true);
+        } catch (\Throwable) {
+            return false;
+        }
     }
 
     public function requestPasswordRecovery(string $email): array {
@@ -328,26 +486,30 @@ class AuthService {
         ];
     }
 
-    public function activateByToken(string $token): array {
+    public function activateByToken(#[\SensitiveParameter] string $token): array {
         self::ensureInfrastructure();
-
-        $challenge = AuthChallengeService::consumeChallenge('activation', $token);
-        if (!$challenge) {
-            return ['status' => 'challenge_invalid'];
-        }
-
-        $userId = (int) ($challenge['user_id'] ?? 0);
-        if ($userId <= 0) {
-            return ['status' => 'challenge_invalid'];
-        }
-
-        SafeMySQL::gi()->query(
-            'UPDATE ?n SET active = 2 WHERE user_id = ?i AND deleted = 0',
-            Constants::USERS_TABLE,
-            $userId
-        );
-
-        return ['status' => SafeMySQL::gi()->affectedRows() > 0 ? 'activation_completed' : 'activation_not_modified', 'user_id' => $userId];
+        $challenge = AuthChallengeService::getPendingChallengeByToken('activation', $token);
+        $result = ContentWriteTransaction::run(static function () use ($token, $challenge): OperationResult {
+            $userId = (int) ($challenge['user_id'] ?? 0);
+            $db = SafeMySQL::gi();
+            // Lock in the same order as resend. The token can be rotated while waiting.
+            $user = $userId > 0 ? $db->getRow(
+                'SELECT email FROM ?n WHERE user_id = ?i AND active = 1 AND deleted = 0 FOR UPDATE',
+                Constants::USERS_TABLE, $userId
+            ) : null;
+            if (!$user || ($challenge['payload_json']['email'] ?? $user['email']) !== $user['email']
+                || !AuthChallengeService::consumeChallenge('activation', $token)) {
+                return OperationResult::failure('', 'challenge_invalid');
+            }
+            $db->query('UPDATE ?n SET active = 2 WHERE user_id = ?i AND active = 1 AND deleted = 0',
+                Constants::USERS_TABLE, $userId);
+            return $db->affectedRows() === 1
+                ? OperationResult::success($userId)
+                : OperationResult::failure('', 'activation_not_modified');
+        });
+        return $result->isSuccess()
+            ? ['status' => 'activation_completed', 'user_id' => $result->getId()]
+            : ['status' => $result->getCode() === 'activation_not_modified' ? 'activation_not_modified' : 'challenge_invalid'];
     }
 
     public function markUserRequiresPasswordSetup(int $userId, bool $required, string $reason = 'migration'): bool {
@@ -877,10 +1039,8 @@ class AuthService {
         SafeMySQL::gi()->query('INSERT INTO ?n SET ?u', Constants::USERS_AUTH_CREDENTIALS_TABLE, $payload);
     }
 
-    private function createUserRecord(array $userData, ?string $password = null): int {
-        $passwordHash = $password !== null && $password !== ''
-            ? password_hash($password, PASSWORD_DEFAULT)
-            : password_hash(bin2hex(random_bytes(12)), PASSWORD_DEFAULT);
+    private function createUserRecord(array $userData, ?string $passwordHash = null): int {
+        $passwordHash ??= password_hash(bin2hex(random_bytes(12)), PASSWORD_DEFAULT);
         if (!is_string($passwordHash) || $passwordHash === '') {
             throw new \RuntimeException('Failed to prepare placeholder password hash');
         }
@@ -916,9 +1076,9 @@ class AuthService {
         return AuthProviderRegistry::active(strtolower(trim($provider)));
     }
 
-    private function sendChallengeEmail(int $userId, string $purpose, string $token, ?string $provider = null): bool {
+    protected function sendChallengeEmail(int $userId, string $purpose, string $token, ?string $provider = null): bool {
         $user = $this->getUserById($userId);
-        if (!$user) {
+        if (!$user || ($purpose === 'activation' && ((int) $user['active'] !== 1 || !empty($user['deleted'])))) {
             return false;
         }
 
@@ -955,7 +1115,7 @@ class AuthService {
         };
     }
 
-    private function sendProfileMessage(int $userId): void {
+    protected function sendProfileMessage(int $userId): void {
         $systemId = SafeMySQL::gi()->getOne(
             'SELECT user_id FROM ?n WHERE email = ?s LIMIT 1',
             Constants::USERS_TABLE,
