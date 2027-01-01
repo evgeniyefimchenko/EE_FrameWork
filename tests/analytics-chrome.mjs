@@ -2,15 +2,17 @@
 import assert from 'node:assert/strict';
 import {execFileSync} from 'node:child_process';
 import {createHash, X509Certificate} from 'node:crypto';
-import {readFileSync} from 'node:fs';
+import {existsSync, readFileSync} from 'node:fs';
 import {createServer} from 'node:https';
 import {createServer as createProxy} from 'node:http';
 import {createRequire} from 'node:module';
 import {resolve} from 'node:path';
 import {setTimeout as delay} from 'node:timers/promises';
 
-const require = createRequire(resolve(process.env.EE_BROWSER_MODULES, 'package.json'));
-const {chromium} = require('playwright');
+const manifest = resolve(process.env.EE_BROWSER_MODULES, 'package.json');
+const require = createRequire(manifest);
+const bundled = existsSync(manifest) && JSON.parse(readFileSync(manifest, 'utf8')).name === 'playwright-core';
+const {chromium} = require(bundled ? resolve(process.env.EE_BROWSER_MODULES) : 'playwright');
 const source = readFileSync(new URL('../assets/js/ee-analytics-choice.js', import.meta.url));
 const hosts = ['example.test', 'mc.yandex.ru', 'mc.yandex.com'];
 const pem = execFileSync(process.env.EE_OPENSSL || 'openssl', [
@@ -20,6 +22,7 @@ const pem = execFileSync(process.env.EE_OPENSSL || 'openssl', [
 const spki = new X509Certificate(pem).publicKey.export({type: 'spki', format: 'der'});
 const fingerprint = createHash('sha256').update(spki).digest('base64');
 const requests = [];
+const frames = [];
 const tag = `const queue = window.ym.a;
 for (const [id, action, url] of queue) {
     if (action === 'hit') {
@@ -32,6 +35,11 @@ for (const [id, action, url] of queue) {
 const tls = createServer({cert: pem, key: pem}, (req, res) => {
     const host = req.headers.host;
     if (host === 'example.test') {
+        if (req.url.startsWith('/session/frame')) {
+            frames.push([req.method, req.url, req.headers['sec-fetch-dest'], req.headers.cookie, req.headers.referer]);
+            return res.writeHead(200, {'Content-Type': 'text/html', 'Cache-Control': 'no-store'}).end(
+                '<!doctype html><script>onmessage=e=>{if(e.source===parent)parent.postMessage(e.data,"*")}</script>');
+        }
         if (req.url === '/choice.js') return res.writeHead(200, {'Content-Type': 'application/javascript'}).end(source);
         return res.writeHead(200, {'Content-Type': 'text/html'}).end(
             '<!doctype html><title>hiddenTitle</title><body>hiddenForm<script src="/choice.js"></script></body>');
@@ -84,6 +92,44 @@ try {
     await delay(300);
     assert.equal(requests.length, 2);
     console.log('PASS: isolated frame loaded tag and one sanitized view, stopped after withdrawal');
+    const site = await browser.newPage();
+    await site.context().addCookies([{
+        url: 'https://example.test/', name: 'consent', value: 'synthetic', httpOnly: true, secure: true, sameSite: 'Lax',
+    }]);
+    await site.goto('https://example.test/?q=hiddenQuery#hiddenHash');
+    await site.evaluate(async () => {
+        let saved = null;
+        window.views = [];
+        window.addEventListener('message', e => {
+            if (e.source === document.querySelector('iframe')?.contentWindow && e.origin === 'null') views.push(e.data);
+        });
+        window.api = EEAnalyticsChoice.configure({
+            enabled: true, counterId: 123456, revision: 'v1', scope: 'public', ttlDays: 30,
+            routes: {'/': '/home', '/news': '/articles'},
+            frame: {version: 1, path: '/session/frame', messageType: 'example-view'},
+        }, {read: () => saved, write: async value => { saved = value; return true; }});
+        await api.ready;
+    });
+    assert.equal(frames.length, 0);
+    await site.evaluate(() => api.grant());
+    await site.waitForFunction(() => views.length === 1);
+    await site.evaluate(async () => {
+        await api.revalidate();
+        history.replaceState(null, '', '/news?user=hidden#hiddenHash');
+        api.refresh();
+    });
+    await site.waitForFunction(() => views.length === 2);
+    assert.deepEqual(await site.evaluate(() => views), [
+        {type: 'example-view', page: '/home'}, {type: 'example-view', page: '/articles'},
+    ]);
+    assert.deepEqual(frames, Array(2).fill(['GET', '/session/frame', 'iframe', 'consent=synthetic', undefined]));
+    assert.equal(await site.evaluate(() => {
+        api.veto();
+        api.refresh();
+        return document.querySelector('iframe') === null;
+    }), true);
+    assert.equal(requests.length, 2);
+    console.log('PASS: same-origin cookie, iframe destination, exact GET, public aliases and synchronous veto');
 } finally {
     await browser?.close();
     proxy.close();

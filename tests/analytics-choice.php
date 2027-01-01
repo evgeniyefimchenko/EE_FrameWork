@@ -59,6 +59,7 @@ $check(preg_replace('/<!--.*?-->/s', '', AnalyticsChoice::render($view, [], true
 foreach ([
     ['enabled' => false], ['enabled' => 1], ['counterId' => 0], ['counterId' => '123'],
     ['strictNavigation' => 1], ['strictNavigation' => null],
+    ['frame' => ['version' => 1, 'path' => '/analytics/frame', 'messageType' => 'example-view']],
     ['counterId' => 9007199254740992], ['scope' => "test\n"], ['revision' => str_repeat('x', 65)],
     ['scope' => '"><script>'], ['ttlDays' => 0], ['ttlDays' => 366], ['ttlDays' => 1.5],
     ['routes' => []], ['routes' => ['/']], ['routes' => ['/' => '/news?user=42']],

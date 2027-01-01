@@ -69,7 +69,7 @@ jobs:
               --db-host="$EE_DB_HOST" --db-name="$database" --db-user="$EE_DB_USER" --db-pass="$EE_DB_PASSWORD" \
               --proto-language=RU --content-langs=RU,EN --json >"$work/$dir-install.json"
           done
-      - name: Verify isolated browser and upgrade from v6.2.2
+      - name: Verify isolated browser and upgrades from v6.2.2 through v6.3.0
         run: |
           set -euo pipefail
           export EE_BROWSER_MODULES="$EE_RELEASE_ROOT/browser"

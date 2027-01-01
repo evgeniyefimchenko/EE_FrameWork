@@ -28,6 +28,23 @@ const config = {
     routes: {'/': '/home', '/about': '/about'}, goals: ['contact'],
 };
 
+const serverConfig = {
+    ...config, goals: [], frame: {version: 1, path: '/test/frame', messageType: 'example-view'},
+};
+const frameUrl = origin + serverConfig.frame.path;
+
+function serverFrame() {
+    window.addEventListener('message', event => {
+        let isolated = false;
+        try { void parent.document; } catch (error) { isolated = error.name === 'SecurityError'; }
+        console.log('ee-frame:' + JSON.stringify({
+            data: event.data, sender: event.origin, fromParent: event.source === parent,
+            isolated, origin: self.origin, referrer: document.referrer, href: location.href,
+            ready: document.readyState,
+        }));
+    });
+}
+
 // Drain the queue as a delayed tag would, including Arguments objects.
 function mockTag(watch) {
     let serviceWorker;
@@ -51,14 +68,14 @@ function mockTag(watch) {
     for (const args of queued) window.ym(...args);
 }
 
-function documentHtml(auto) {
+function documentHtml(auto, legacy) {
     const settings = auto ? ' data-ee-analytics-config="' + JSON.stringify(config).replaceAll('"', '&quot;') + '"' : '';
     return '<!doctype html><title>hiddenTitle</title><body>'
         + '<main><form><input value="hiddenForm"></form><a href="mailto:hiddenContact@example.test">Contact</a>'
         + '<button data-ee-analytics-action="grant">Allow</button>'
         + '<button data-ee-analytics-action="deny">Decline</button>'
         + '<button data-ee-analytics-action="revoke">Withdraw</button></main>'
-        + '<script defer src="' + asset + '"' + settings + '></script></body>';
+        + (legacy ? '' : '<script defer src="' + asset + '"' + settings + '></script>') + '</body>';
 }
 
 function choice(overrides = {}) {
@@ -96,7 +113,7 @@ function scenario(name, run) {
         });
         async function open({
             path = '/', suffix = params, referer = origin + '/hiddenReferrer',
-            auto = false, before, holdTag, watch = false,
+            auto = false, before, holdTag, watch = false, server = false, legacy = false,
         } = {}) {
             const page = await context.newPage();
             page.setDefaultTimeout(5000);
@@ -104,6 +121,13 @@ function scenario(name, run) {
             const tags = [];
             const watches = [];
             const environments = [];
+            const frames = [];
+            const messages = [];
+            if (server) {
+                await context.addCookies([{
+                    name: 'synthetic', value: 'server-session', url: origin, secure: true, httpOnly: true,
+                }]);
+            }
             page.on('pageerror', error => errors.push(error.message));
             page.on('dialog', dialog => {
                 errors.push('Unexpected dialog');
@@ -112,15 +136,34 @@ function scenario(name, run) {
             page.on('console', message => {
                 if (message.text().startsWith('ee-ym:')) calls.push(JSON.parse(message.text().slice(6)));
                 if (message.text().startsWith('ee-env:')) environments.push(JSON.parse(message.text().slice(7)));
+                if (message.text().startsWith('ee-frame:')) messages.push(JSON.parse(message.text().slice(9)));
             });
             await page.route('**/*', async route => {
                 const request = route.request();
                 const url = new URL(request.url());
                 if (request.method() !== 'GET') return block(route);
+                if (server && request.url() === frameUrl && request.isNavigationRequest()
+                    && request.frame() !== page.mainFrame()) {
+                    const headers = await request.allHeaders();
+                    // An intercepted Chromium request may precede Fetch Metadata header generation.
+                    if ('sec-fetch-dest' in headers && headers['sec-fetch-dest'] !== 'iframe') {
+                        errors.push('Wrong frame destination');
+                    }
+                    frames.push({
+                        url: request.url(), resource: request.resourceType(), child: request.frame().parentFrame() === page.mainFrame(),
+                        cookie: headers.cookie, referer: headers.referer,
+                    });
+                    return route.fulfill({
+                        contentType: 'text/html',
+                        headers: {'Content-Security-Policy': "default-src 'none'; script-src 'nonce-c3ludGhldGlj'; frame-ancestors 'self'"},
+                        body: '<!doctype html><script nonce="c3ludGhldGlj">(' + serverFrame + ')()</script>',
+                    });
+                }
                 if (url.origin === origin && request.isNavigationRequest() && request.frame() === page.mainFrame()) {
                     return route.fulfill({
-                        contentType: 'text/html', body: documentHtml(auto),
-                        headers: {'Content-Security-Policy': "worker-src 'none'"},
+                        contentType: 'text/html', body: documentHtml(auto, legacy),
+                        headers: {'Content-Security-Policy': server
+                            ? "worker-src 'none'; frame-src 'self'; script-src 'self'" : "worker-src 'none'"},
                     });
                 }
                 if (request.url() === asset) {
@@ -148,9 +191,9 @@ function scenario(name, run) {
             });
             if (before) await page.addInitScript(before);
             await page.goto(origin + path + suffix, {referer});
-            assert.equal(await page.evaluate(() => window.EEAnalyticsChoice.version), '6.3.0');
+            assert.equal(await page.evaluate(() => window.EEAnalyticsChoice?.version), legacy ? undefined : '6.3.1');
             return {
-                page, calls, tags, watches,
+                page, calls, tags, watches, frames, messages,
                 async start(options = config) {
                     await page.evaluate(async options => {
                         window.api = window.EEAnalyticsChoice.configure(options, window.adapter);
@@ -164,12 +207,32 @@ function scenario(name, run) {
                     assert.equal(tags.length, previousTags);
                     assert.equal(calls.length, previousCalls);
                 },
+                async serverViewed(count = 1) {
+                    await until(() => messages.length >= count, 'Missing alias for server frame');
+                    assert.equal(messages.length, count);
+                    assert.equal(frames.length, count);
+                    assert.deepEqual(frames.at(-1), {
+                        url: frameUrl, resource: 'document', child: true, cookie: 'synthetic=server-session', referer: undefined,
+                    });
+                    assert.equal(await page.evaluate(url => performance.getEntriesByName(url).at(-1)?.initiatorType, frameUrl), 'iframe');
+                    assert.deepEqual(messages.at(-1), {
+                        data: {type: 'example-view', page: '/home'}, sender: origin, fromParent: true,
+                        isolated: true, origin: 'null', referrer: '', href: frameUrl, ready: 'complete',
+                    });
+                    const iframe = page.locator('iframe');
+                    assert.equal(await iframe.getAttribute('sandbox'), 'allow-scripts');
+                    assert.equal(await iframe.getAttribute('referrerpolicy'), 'no-referrer');
+                    assert.equal(await iframe.getAttribute('credentialless'), null);
+                    assert.equal(await iframe.getAttribute('srcdoc'), null);
+                    assert.equal(tags.length, 0);
+                },
                 async viewed() {
                     await until(() => calls.some(call => call[1] === 'hit'), 'No synthetic hit');
                     assert.equal(tags.length, 1);
                     assert.deepEqual(calls.map(call => call[1]), ['init', 'hit']);
                     const frame = page.locator('iframe');
                     assert.equal(await frame.getAttribute('sandbox'), 'allow-scripts');
+                    assert.equal(await frame.getAttribute('credentialless'), '');
                     assert.equal(await frame.getAttribute('referrerpolicy'), 'no-referrer');
                     const [id, , options] = calls[0];
                     assert.equal(id, config.counterId);
@@ -418,10 +481,14 @@ scenario('Active authorization expires even without navigation', async open => {
 scenario('Only an explicit server confirmation can start a new grant', async open => {
     const tab = await open();
     await tab.page.evaluate(() => {
+        let saved = null;
         window.adapter = {
-            read: () => null,
+            read: () => saved,
             write: value => new Promise(resolve => {
-                window.confirm = () => resolve(value.decision === 'granted');
+                window.confirm = () => {
+                    saved = {...value};
+                    resolve(value.decision === 'granted');
+                };
             }),
         };
     });
@@ -433,6 +500,235 @@ scenario('Only an explicit server confirmation can start a new grant', async ope
     await tab.page.reload();
     await tab.start();
     await tab.stopped(1, 2);
+});
+
+async function startServer(tab, record, settings = serverConfig) {
+    await tab.page.evaluate(record => {
+        window.saved = record;
+        window.reads = 0;
+        window.writes = [];
+        window.adapter = {
+            read() {
+                ++window.reads;
+                return window.saved;
+            },
+            async write(value) {
+                window.writes.push(value);
+                window.saved = value;
+                return true;
+            },
+        };
+    }, record);
+    await tab.start(settings);
+}
+
+scenario('Server frame waits for the current read, sends only the alias and revalidates in place', async open => {
+    const tab = await open({server: true});
+    const {page} = tab;
+    await startServer(tab, null);
+    await page.evaluate(() => {
+        window.adapter.read = () => new Promise(resolve => { window.completeRead = resolve; });
+        window.pending = window.api.revalidate();
+    });
+    await page.waitForFunction(() => Boolean(window.completeRead));
+    await tab.stopped();
+    assert.deepEqual(tab.frames, []);
+    await page.evaluate(async record => {
+        window.completeRead(record);
+        await window.pending;
+        window.saved = record;
+        window.adapter.read = () => { ++window.reads; return window.saved; };
+    }, choice());
+    await tab.serverViewed();
+    await page.evaluate(async () => {
+        window.originalFrame = document.querySelector('iframe');
+        await window.api.revalidate();
+        window.api.refresh();
+    });
+    assert.ok(await page.evaluate(() => window.originalFrame === document.querySelector('iframe')));
+    await tab.serverViewed();
+    await page.evaluate(async () => {
+        window.saved = {...window.saved, decision: 'denied'};
+        await window.api.revalidate();
+    });
+    assert.equal(await tab.state(), 'denied');
+    assert.deepEqual(await page.evaluate(() => [window.reads, window.writes]), [3, []]);
+    assert.equal(tab.frames.length, 1);
+    assert.equal(tab.messages.length, 1);
+    await tab.stopped();
+});
+
+scenario('A confirmed write waits for a valid server record and respects its original expiry', async open => {
+    const tab = await open({server: true});
+    const {page} = tab;
+    await startServer(tab, null);
+    await page.evaluate(() => {
+        window.adapter.read = () => new Promise(resolve => { window.completeRead = resolve; });
+        window.pending = window.api.grant();
+    });
+    await page.waitForFunction(() => Boolean(window.completeRead));
+    assert.deepEqual(await page.evaluate(() => window.writes.map(value => value.decision)), ['granted']);
+    await tab.stopped();
+    assert.deepEqual(tab.frames, []);
+    assert.ok(await page.evaluate(() => {
+        window.completeRead({...window.saved, expiresAt: Date.now() + 2000});
+        return window.pending;
+    }));
+    await tab.serverViewed();
+    await tab.stopped();
+    assert.equal(await tab.state(), 'unknown');
+    assert.equal(tab.frames.length, 1);
+});
+
+scenario('A successful write with an invalid read-back cannot authorize either provider mode', async open => {
+    for (const settings of [config, serverConfig]) {
+        const tab = await open({server: Boolean(settings.frame)});
+        await startServer(tab, null, settings);
+        for (const record of [null, choice({revision: 'rev0'}), choice({expiresAt: Date.now() - 1})]) {
+            assert.equal(await tab.page.evaluate(record => {
+                window.adapter.read = () => record;
+                return window.api.grant();
+            }, record), false);
+            assert.equal(await tab.state(), 'unknown');
+            await tab.stopped();
+            assert.deepEqual(tab.frames, []);
+        }
+        assert.equal(await tab.page.evaluate(() => window.writes.length), 3);
+    }
+});
+
+scenario('A pending grant read cannot override an immediate veto', async open => {
+    const tab = await open({server: true});
+    const {page} = tab;
+    await startServer(tab, null);
+    await page.evaluate(() => {
+        window.adapter.read = () => new Promise(resolve => { window.completeRead = resolve; });
+        window.pending = window.api.grant();
+    });
+    await page.waitForFunction(() => Boolean(window.completeRead));
+    assert.equal(await page.evaluate(() => {
+        window.api.veto('revoked');
+        window.completeRead(window.saved);
+        return window.pending;
+    }), false);
+    assert.equal(await tab.state(), 'revoked');
+    assert.deepEqual(await page.evaluate(() => window.writes.map(value => value.decision)), ['granted']);
+    await tab.stopped();
+    assert.deepEqual(tab.frames, []);
+});
+
+for (const decision of ['denied', 'revoked']) {
+    scenario('An existing ' + decision + ' signal vetoes synchronously without a server write', async open => {
+        const tab = await open({server: true});
+        const {page} = tab;
+        const stale = choice();
+        await startServer(tab, stale);
+        await tab.serverViewed();
+        assert.deepEqual(await page.evaluate(decision => {
+            window.addEventListener('example:choice', event => window.api.veto(event.detail));
+            window.dispatchEvent(new CustomEvent('example:choice', {detail: decision}));
+            return [window.api.get(), document.querySelector('iframe') === null, window.writes.length];
+        }, decision), [decision, true, 0]);
+        await page.evaluate(() => window.api.revalidate());
+        assert.equal(await tab.state(), decision);
+        assert.deepEqual(await page.evaluate(() => window.writes), []);
+        await page.reload();
+        await startServer(tab, stale);
+        assert.equal(await tab.state(), decision);
+        await tab.stopped();
+        assert.equal(tab.frames.length, 1);
+        assert.ok(await page.evaluate(() => window.api.grant()));
+        await tab.serverViewed(2);
+        assert.deepEqual(await page.evaluate(() => window.writes.map(value => value.decision)), ['granted']);
+    });
+}
+
+scenario('A legacy tab can veto a live frame by BroadcastChannel before a stale server reply', async open => {
+    const tab = await open({server: true});
+    const {page} = tab;
+    const peer = await open({legacy: true});
+    await startServer(tab, choice());
+    await tab.serverViewed();
+    await page.evaluate(() => {
+        window.legacy = new BroadcastChannel('example-legacy');
+        window.legacy.onmessage = event => {
+            window.api.veto(event.data);
+            window.observed = [window.api.get(), document.querySelector('iframe') === null, window.writes.length];
+        };
+        window.adapter.read = () => new Promise(resolve => { window.completeRead = resolve; });
+        window.pending = window.api.revalidate();
+    });
+    await page.waitForFunction(() => Boolean(window.completeRead));
+    await peer.page.evaluate(() => {
+        window.legacy = new BroadcastChannel('example-legacy');
+        window.legacy.postMessage('revoked');
+    });
+    await page.waitForFunction(() => Boolean(window.observed));
+    assert.deepEqual(await page.evaluate(() => window.observed), ['revoked', true, 0]);
+    await page.evaluate(async () => {
+        window.completeRead(window.saved);
+        await window.pending;
+        window.adapter.read = () => window.saved;
+        await window.api.revalidate();
+        window.api.refresh();
+    });
+    assert.equal(await tab.state(), 'revoked');
+    assert.deepEqual(await page.evaluate(() => window.writes), []);
+    await tab.stopped();
+    assert.equal(tab.frames.length, 1);
+    assert.equal(tab.messages.length, 1);
+});
+
+scenario('A restored server frame needs a fresh read and a repeated validation sends no duplicate view', async open => {
+    const tab = await open({server: true});
+    const {page} = tab;
+    await startServer(tab, choice());
+    await tab.serverViewed();
+    await page.evaluate(() => {
+        window.adapter.read = () => new Promise(resolve => { window.completeRead = resolve; });
+        window.dispatchEvent(new PageTransitionEvent('pagehide', {persisted: true}));
+    });
+    await tab.stopped();
+    await page.evaluate(() => {
+        window.dispatchEvent(new PageTransitionEvent('pageshow', {persisted: true}));
+        document.dispatchEvent(new Event('visibilitychange'));
+        window.api.refresh();
+    });
+    await page.waitForFunction(() => Boolean(window.completeRead));
+    await tab.stopped();
+    assert.equal(tab.frames.length, 1);
+    await page.evaluate(async () => {
+        window.completeRead(window.saved);
+        await window.api.ready;
+    });
+    await tab.serverViewed(2);
+    await page.evaluate(async () => {
+        window.adapter.read = () => window.saved;
+        await window.api.revalidate();
+        window.api.refresh();
+    });
+    await tab.serverViewed(2);
+    assert.deepEqual(await page.evaluate(() => window.writes), []);
+});
+
+scenario('Server frames require a server adapter and only accept the versioned local schema', async open => {
+    const tab = await open({server: true});
+    await tab.start(serverConfig);
+    await tab.page.evaluate(() => window.api.grant());
+    assert.equal(await tab.state(), 'unknown');
+    await tab.stopped();
+    for (const override of [
+        {version: 2}, {path: frameUrl}, {path: 'https://other.example.test/frame'}, {path: '//other.example.test/frame'},
+        {path: '/test/frame?hidden'}, {path: '/test/frame#hidden'}, {path: '/test/../frame'},
+        {sandbox: 'allow-same-origin'}, {allow: 'camera'}, {extra: 'hidden'}, {messageType: ''},
+    ]) {
+        await tab.page.reload();
+        await startServer(tab, choice(), {...serverConfig, frame: {...serverConfig.frame, ...override}});
+        assert.equal(await tab.state(), 'unknown', JSON.stringify(override));
+        await tab.stopped();
+    }
+    assert.deepEqual(tab.frames, []);
+    assert.deepEqual(tab.messages, []);
 });
 
 scenario('Adapter errors cannot authorize tracking', async open => {

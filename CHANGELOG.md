@@ -1,8 +1,14 @@
 # Changelog
 
-## v6.3.0 - 2027-01-01
+<!-- @ee-align 257 | @ee-flow 11>3>8 | @ee-intent record the optional server frame and withdrawal contract -->
 
-<!-- @ee-align 257 | @ee-flow 11>3>8 | @ee-intent keep source annotations out of browser responses -->
+## v6.3.1 - 2027-01-01
+
+- Added optional same-origin server frame v1 for sites that verify access and consent on the server. It requires a storage adapter. Existing isolated srcdoc remains the default.
+- Read back server-confirmed grants and expiration. Added synchronous veto for legacy withdrawal signals and revalidation without a new write. Late promises cannot restore a revoked choice.
+- Added intercepted frame, cookie and withdrawal tests and sequential upgrade checks. [Integration guide and SHA-256](custom/docs/20_AnalyticsChoice.md).
+
+## v6.3.0 - 2027-01-01
 
 - Added optional AnalyticsChoice v1 for an existing settings panel, with RU/EN controls, a storage adapter and a standalone local JS build. No default loading, database migration or registration changes.
 - Isolated the counter, limited page views and goals to explicit mappings, and added withdrawal across tabs. A server-backed grant requires confirmation.

@@ -41,7 +41,8 @@ final class AnalyticsChoice {
     }
 
     private static function publicSettings(array $config): ?array {
-        if (($config['enabled'] ?? null) !== true) {
+        // A server frame requires an explicit JS adapter. Never downgrade it to the built-in provider.
+        if (($config['enabled'] ?? null) !== true || array_key_exists('frame', $config)) {
             return null;
         }
         $counterId = $config['counterId'] ?? null;

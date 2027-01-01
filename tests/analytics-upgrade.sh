@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# @ee-align 257 | @ee-flow 11>3>8 | @ee-intent preserve site choices and stored records across the core upgrade
+# @ee-align 257 | @ee-flow 11>3>8 | @ee-intent preserve site choices and stored records across both core upgrades
 # Disposable CI only. Run from the checkout with the private work directory used by release.sh.
 set -Eeuo pipefail
 umask 077
@@ -126,7 +126,7 @@ check_http() (
 
 # After the preservation checks, exercise the upgraded site with a private test-only hook.
 check_cached_http() (
-    version=6.3.0
+    version=$1
     sed -i "/^[[:space:]]*'ENV_CACHE' => /s/=> .*/=> 1,/" "$site/inc/configuration.php"
     php "$tmp/choices.php" "$version"
     cmp "$tmp/6.2.2.json" "$tmp/$version.json"
@@ -168,6 +168,7 @@ if ($revision === 'off') {
     exit;
 }
 if (substr_count($html, '/assets/js/ee-analytics-choice.js?') !== 1
+    || !str_contains($html, '/assets/js/ee-analytics-choice.js?v=' . $argv[2] . '"')
     || substr_count($html, 'data-ee-analytics-controls') !== 1
     || preg_match_all('/data-ee-analytics-config="([^"]+)"/', $html, $matches) !== 1) {
     throw new RuntimeException('Missing or duplicated analytics block at ' . $revision);
@@ -180,7 +181,7 @@ PHP
     start_server cached
     for revision in r1 r2 off r3; do
         request / -H "X-Fixture-Revision: $revision"
-        php "$tmp/check-cached.php" "$revision"
+        php "$tmp/check-cached.php" "$revision" "$version"
     done
 )
 
@@ -191,19 +192,26 @@ check_http 6.2.2
 php "$site/tests/installation-fixture.php" check "$site" "$tmp/state.json"
 "${sql[@]}" -e "$schema" >"$tmp/schema-before"
 
-# Only the runtime delta goes over the installed tree. No installer rerun or project file overlay.
-git diff --name-only -z --diff-filter=AM v6.2.2 HEAD -- inc classes app assets layouts index.php error.php \
-    ':(exclude)inc/configuration.php' >"$tmp/core"
-mapfile -d '' -t core <"$tmp/core"
-(( ${#core[@]} > 0 ))
-git archive HEAD -- "${core[@]}" | tar -xf - -C "$site"
-cmp "$tmp/configuration.php" "$site/inc/configuration.php"
-cmp "$tmp/bootstrap.php" "$site/custom/bootstrap.php"
-check_http 6.3.0
-php "$site/tests/installation-fixture.php" check "$site" "$tmp/state.json"
-php "$tmp/choices.php" 6.3.0
-cmp "$tmp/6.2.2.json" "$tmp/6.3.0.json"
-"${sql[@]}" -e "$schema" >"$tmp/schema-after"
-cmp "$tmp/schema-before" "$tmp/schema-after"
-check_cached_http
-echo 'Analytics upgrade 6.2.2 -> 6.3.0 OK'
+# Install once. Check the original records and schema after each runtime delta.
+upgrade_core() {
+    local source_ref=$1 target_ref=$2 version=$3
+    local -a core
+    git diff --name-only -z --diff-filter=AM "$source_ref" "$target_ref" -- inc classes app assets layouts index.php error.php \
+        ':(exclude)inc/configuration.php' >"$tmp/core"
+    mapfile -d '' -t core <"$tmp/core"
+    (( ${#core[@]} > 0 ))
+    git archive "$target_ref" -- "${core[@]}" | tar -xf - -C "$site"
+    cmp "$tmp/configuration.php" "$site/inc/configuration.php"
+    cmp "$tmp/bootstrap.php" "$site/custom/bootstrap.php"
+    check_http "$version"
+    php "$site/tests/installation-fixture.php" check "$site" "$tmp/state.json"
+    php "$tmp/choices.php" "$version"
+    cmp "$tmp/6.2.2.json" "$tmp/$version.json"
+    "${sql[@]}" -e "$schema" >"$tmp/schema-$version"
+    cmp "$tmp/schema-before" "$tmp/schema-$version"
+}
+
+upgrade_core v6.2.2 v6.3.0 6.3.0
+upgrade_core v6.3.0 HEAD 6.3.1
+check_cached_http 6.3.1
+echo 'Analytics upgrade 6.2.2 -> 6.3.0 -> 6.3.1 OK'
